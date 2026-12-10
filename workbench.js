@@ -219,7 +219,9 @@ function workbench() {
         const config = wb.config ? Promise.resolve(wb.config) : this.api('/api/workbench/config');
         const overview = this.api('/api/overview?status=open' + (force ? '&force=1' : ''));
         const recent = this.api('/api/recent?days=14' + (force ? '&force=1' : ''));
-        const worktrees = this.api('/api/workbench/worktrees' + (force ? '?force=1' : ''));
+        const worktrees = config.then((settings) => settings.worktreesConfigured
+          ? this.api('/api/workbench/worktrees' + (force ? '?force=1' : ''))
+          : { worktrees: [], errors: [] });
         const [configResult, issuesResult, recentResult, treeResult] =
           await Promise.allSettled([config, overview, recent, worktrees, this.loadMrs(force)]);
         if (configResult.status === 'fulfilled') wb.config = configResult.value;

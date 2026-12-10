@@ -36,11 +36,12 @@ function mrLookupTtl(query) {
   };
 }
 
-function localRequest(req) {
-  const host = req.headers.host || '';
+function workbenchAccess(req, allowedHosts) {
+  const host = (req.headers.host || '').toLowerCase();
   const origin = req.headers.origin;
-  return LOOPBACK.has(req.socket.remoteAddress) && LOCAL_HOST.test(host)
-    && (!origin || origin === 'http://' + host || origin === 'https://' + host);
+  if (origin && origin !== 'http://' + host && origin !== 'https://' + host) return null;
+  if (LOOPBACK.has(req.socket.remoteAddress) && LOCAL_HOST.test(host)) return 'local';
+  return allowedHosts.has(host) ? 'intranet' : null;
 }
 
 function parseWorktrees(stdout) {
@@ -99,18 +100,28 @@ function createWorkbenchApi(deps) {
     simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson } = deps;
   const repositories = [...new Set((process.env.WORKBENCH_REPOS || '').split(path.delimiter)
     .map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item)))].slice(0, 12);
+  const allowedHosts = new Set((process.env.WORKBENCH_HOSTS || '').split(',')
+    .map((host) => host.trim().toLowerCase()).filter(Boolean));
 
   return async (req, res, url) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: '工作台接口支持 GET' });
-    if (!localRequest(req)) return sendJson(res, 403, { error: '请通过本机地址访问工作台' });
+    const access = workbenchAccess(req, allowedHosts);
+    if (url.pathname === '/api/workbench/config') {
+      if (!access) return sendJson(res, 200, { enabled: false });
+      return sendJson(res, 200, {
+        enabled: true, redmineUrl, gitlabUrl, gitlabAvailable,
+        local: access === 'local',
+        worktreesConfigured: access === 'local' && repositories.length > 0,
+      });
+    }
+    if (!access) return sendJson(res, 403, { error: '此地址未启用工作台' });
 
     const query = url.searchParams;
     const force = query.get('force') === '1';
     try {
       switch (url.pathname) {
-        case '/api/workbench/config':
-          return sendJson(res, 200, { redmineUrl, gitlabUrl, gitlabAvailable, worktreesConfigured: repositories.length > 0 });
         case '/api/workbench/worktrees':
+          if (access !== 'local') return sendJson(res, 403, { error: '请通过本机地址查看工作区' });
           return sendJson(res, 200, await withCache('wb:worktrees', 15_000, force, () => listWorktrees(repositories)));
         case '/api/workbench/lookup': {
           const id = query.get('id');

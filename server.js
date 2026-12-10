@@ -326,11 +326,11 @@ async function withCache(key, ttl, force, producer) {
 // 响应工具
 // ────────────────────────────────────────────────────────────
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, allowCrossOrigin = true) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
+    ...(allowCrossOrigin ? { 'Access-Control-Allow-Origin': '*' } : {}),
     'Cache-Control': 'no-store',
   });
   res.end(body);
@@ -672,7 +672,8 @@ async function handleUser(res) {
 
 const handleWorkbench = createWorkbenchApi({
   redmineUrl: REDMINE_URL, gitlabUrl: GITLAB_URL, gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
-  redmineGet, gitlabGet, gitlabGetPages, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson,
+  redmineGet, gitlabGet, gitlabGetPages, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
+  sendJson: (res, status, data) => sendJson(res, status, data, false),
 });
 
 const server = http.createServer(async (req, res) => {

@@ -878,7 +878,7 @@
                   </form>
                   <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
                 </section>
-                <section class="wb-detail-section">
+                <section class="wb-detail-section" x-show="wb.config?.local">
                   <h4>本机工作区</h4>
                   <p class="wb-muted" x-show="!wbVisibleWorktrees.length"
                      x-text="wb.config?.worktreesConfigured ? '未找到匹配分支的 worktree' : '通过 WORKBENCH_REPOS 配置 Git 仓库目录'"></p>
@@ -1314,7 +1314,7 @@
     <span class="dot-sep">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.4</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.5</span>
   </footer>
 </div>
 
@@ -1419,6 +1419,12 @@ function dashboard() {
     async init() {
       if (location.protocol === 'file:') return;
       this.api('/api/user').then((u) => { this.user = u; }).catch(() => {});
+      const config = await this.api('/api/workbench/config').catch(() => null);
+      if (config) {
+        this.hasWorkbench = config.enabled ?? this.hasWorkbench;
+        this.tab = this.hasWorkbench ? 'workbench' : 'board';
+        if (this.hasWorkbench) this.wb.config = { ...config, local: config.local ?? true };
+      }
       this.refreshAll(false);
       // 自动同步：每 5 分钟，仅页面可见时
       setInterval(() => {

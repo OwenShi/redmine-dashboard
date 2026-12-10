@@ -106,7 +106,7 @@ token 在 GitLab 网页端创建：**Preferences → Access Tokens**，勾选 `r
 HOST=127.0.0.1 WORKBENCH_REPOS="/path/to/repo-one:/path/to/repo-two" node start.js
 ```
 
-工作台的精确查询和 worktree 接口只接受本机地址。共享部署可以继续访问看板和近期动态。
+默认通过本机地址使用工作台。私有内网部署可用 `WORKBENCH_HOSTS` 指定工作台访问地址，例如 `192.0.2.10:7788`，多个地址用逗号分隔。这样通过指定地址访问时默认进入工作台，可以使用队列、全局查找和简报。worktree 仍在浏览器通过本机地址访问服务时提供。
 
 ## 常见问题
 

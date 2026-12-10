@@ -1,0 +1,661 @@
+'use strict';
+
+const WORKBENCH_STORAGE = 'rb_workbench_v1';
+const ACTIVE_PIPELINES = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
+const MERGE_CHECKS = new Set(['checking', 'approvals_syncing', 'unchecked', 'preparing']);
+const WORKBENCH_GROUPS = [
+  { key: 'action', label: '我来处理', empty: '这里没有需要处理的事项', limit: 8 },
+  { key: 'waiting', label: '等待跟进', empty: '这里没有等待跟进的事项', limit: 6 },
+  { key: 'done', label: '已完成', empty: '当前范围没有已完成事项', limit: 4 },
+];
+const MERGE_BLOCKERS = {
+  not_approved: '等待审批',
+  blocked_status: '等待关联事项解除阻塞',
+  merge_request_blocked: '等待依赖 MR 合入',
+  policies_denied: '等待合并策略通过',
+  merge_time: '等待允许合并',
+  external_status_checks: '等待外部检查',
+  security_policy_violations: '等待安全策略检查',
+};
+const WB_LINKS = [
+  { key: 'mr', label: '关联 MR', kind: 'mr' },
+  { key: 'qa', label: '测试工单', kind: 'issue' },
+  { key: 'dependency', label: '前置 MR', kind: 'mr' },
+];
+
+function readWorkbenchState() {
+  try {
+    const state = JSON.parse(localStorage.getItem(WORKBENCH_STORAGE) || '{}') || {};
+    return {
+      follows: Array.isArray(state.follows) ? state.follows : [],
+      views: Array.isArray(state.views) ? state.views : [],
+      links: state.links || {},
+      snapshots: state.snapshots || {},
+    };
+  } catch {
+    return { follows: [], views: [], links: {}, snapshots: {} };
+  }
+}
+
+function refKey(ref) {
+  return ref.kind === 'issue' ? 'issue:' + ref.id : 'mr:' + ref.project + '!' + ref.id;
+}
+
+function issueRef(issue) { return { kind: 'issue', id: String(issue.id) }; }
+function mrRef(mr) { return { kind: 'mr', id: String(mr.iid), project: String(mr.project_id) }; }
+
+function recognizeWorkbenchRef(query, config) {
+  const value = query.trim();
+  const issue = value.match(/^#?([1-9]\d{0,14})$/);
+  if (issue) return { kind: 'issue', id: issue[1] };
+  const mr = value.match(/^((?:[a-z\d_][a-z\d_.-]*\/)+[a-z\d_][a-z\d_.-]*|[1-9]\d{0,14})!([1-9]\d{0,14})$/i);
+  if (mr) return { kind: 'mr', project: mr[1], id: mr[2] };
+  if (!/^https?:\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    for (const [kind, host] of [['issue', config?.redmineUrl], ['mr', config?.gitlabUrl]]) {
+      if (!host) continue;
+      const base = new URL(host);
+      const prefix = base.pathname.replace(/\/+$/, '');
+      if (url.origin !== base.origin || !url.pathname.startsWith(prefix + '/')) continue;
+      const route = url.pathname.slice(prefix.length);
+      if (kind === 'issue') {
+        const match = route.match(/^\/issues\/([1-9]\d{0,14})\/?$/);
+        if (match) return { kind, id: match[1] };
+      } else {
+        const match = route.match(/^\/(.+)\/-\/merge_requests\/([1-9]\d{0,14})\/?$/);
+        if (match) return { kind, project: decodeURIComponent(match[1]), id: match[2] };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function workbenchEntry(issue, mrs, related, meta) {
+  const actions = [];
+  const waits = [];
+  const open = mrs.filter((mr) => mr.state === 'opened');
+  const closed = issue && (issue.is_closed === true || meta.closed === true);
+  const dependency = related.dependency;
+  const qa = related.qa;
+  const blocked = related.dependencyRef && dependency?.state !== 'merged';
+  if (blocked) {
+    waits.push(dependency?.state === 'closed' ? '前置 MR 已关闭，需确认替代方案'
+      : dependency ? '等待前置 MR 合入' : '等待核实前置 MR');
+  }
+  for (const mr of open) {
+    const label = '!' + mr.iid + ' ';
+    const status = mr.pipeline?.status;
+    if (mr.has_conflicts) actions.push(label + '有冲突');
+    if (mr.has_unresolved_discussions) actions.push(label + '有未解决讨论');
+    if (mr.detailed_merge_status === 'need_rebase') actions.push(label + '需要 rebase');
+    if (mr.detailed_merge_status === 'requested_changes') actions.push(label + '有评审修改请求');
+    if (status === 'failed') actions.push(label + 'CI 失败');
+    if (!blocked && status === 'success' && mr.draft) actions.push(label + '已通过 CI，确认是否转正式');
+    if (MERGE_BLOCKERS[mr.detailed_merge_status]) waits.push(label + MERGE_BLOCKERS[mr.detailed_merge_status]);
+    if (ACTIVE_PIPELINES.has(status)) waits.push(label + 'CI 进行中');
+    if (!status && !mr.draft && !mr.has_conflicts && !mr.has_unresolved_discussions) waits.push(label + '待核实 CI');
+    if (MERGE_CHECKS.has(mr.detailed_merge_status)) waits.push(label + 'GitLab 正在检查');
+    if (status === 'success' && !mr.draft && ['mergeable', 'can_be_merged'].includes(mr.detailed_merge_status)
+      && !mr.has_conflicts && !mr.has_unresolved_discussions) {
+      waits.push(label + '等待合入');
+    }
+    if ((status === 'canceled' || status === 'manual') && !blocked) actions.push(label + '确认 CI 是否需要继续');
+  }
+  if (related.qaRef && !qa) waits.push('等待核实测试工单');
+  if (qa && qa.is_closed !== true && !/^(resolved|verified|closed)$/i.test(qa.status)) {
+    waits.push('测试工单 #' + qa.id + ' · ' + (qa.status || '状态未知'));
+  }
+  if (issue && !closed && !open.length && !qa && !blocked) {
+    if (/^(testable|resolved|verified)$/i.test(issue.status)) waits.push('等待测试或核对验收');
+    else actions.push(mrs.some((mr) => mr.state === 'merged') ? '代码已合入，核对交付状态' : '推进工单');
+  }
+  if (issue && !closed && open.every((mr) => !mr.draft) && !actions.length && !waits.length) actions.push('核对交付状态');
+  if (open.length && !actions.length && !waits.length) {
+    actions.push(open.every((mr) => mr.draft) ? '继续准备 Draft MR' : '核对合入条件');
+  }
+  if (dependency?.state === 'closed') actions.push('核对已关闭的前置 MR');
+
+  const primary = issue ? issueRef(issue) : mrRef(mrs[0]);
+  const urgency = open.some((mr) => mr.has_conflicts || mr.pipeline?.status === 'failed') ? 2
+    : open.some((mr) => mr.has_unresolved_discussions || ['need_rebase', 'requested_changes'].includes(mr.detailed_merge_status)) ? 1 : 0;
+  const updated = [issue?.updated_on, ...mrs.map((mr) => mr.updated_at)].reduce((latest, time) =>
+    Math.max(latest, Date.parse(time) || 0), 0);
+  return {
+    key: refKey(primary), ref: primary, issue, mrs, qa, dependency,
+    title: issue?.subject || mrs[0]?.title || '',
+    label: issue ? '#' + issue.id : '!' + mrs[0].iid,
+    project: issue?.project || mrs[0]?.project_path || '',
+    projectKey: issue ? 'redmine:' + (issue.project_id ?? issue.project) : 'gitlab:' + mrs[0].project_id,
+    version: issue?.version || '',
+    versionKey: issue?.version ? String(issue.version_id ?? issue.version) : '',
+    url: issue?.url || mrs[0]?.web_url || '',
+    status: issue?.status || mrs[0]?.state || '',
+    updated,
+    urgency,
+    mine: meta.mine,
+    followed: meta.followed,
+    inQueue: meta.inQueue,
+    actions, waits,
+    group: actions.length ? 'action' : waits.length ? 'waiting' : 'done',
+  };
+}
+
+function snapshotRows(entries) {
+  return Object.fromEntries(entries.map((entry) => [entry.key, {
+    label: entry.label,
+    title: entry.title,
+    url: entry.url,
+    state: [
+      entry.issue ? 'Redmine ' + (entry.issue.status || '未知') : '',
+      ...[...entry.mrs].sort((a, b) => a.project_id - b.project_id || a.iid - b.iid)
+        .map((mr) => '!' + mr.iid + ' ' + mr.state + (mr.draft ? ' / Draft' : '')
+          + (mr.pipeline?.status ? ' / CI ' + mr.pipeline.status + ' #' + mr.pipeline.id : '')),
+      entry.qa ? '测试 #' + entry.qa.id + ' ' + entry.qa.status : '',
+      entry.dependency ? '前置 !' + entry.dependency.iid + ' ' + entry.dependency.state : '',
+      ...[...entry.actions].sort(), ...[...entry.waits].sort(),
+    ].filter(Boolean).join(' · '),
+  }]));
+}
+
+function diffSnapshots(previous, current) {
+  return [...new Set([...Object.keys(previous), ...Object.keys(current)])].flatMap((key) => {
+    const before = previous[key];
+    const after = current[key];
+    if (before?.state === after?.state && before?.title === after?.title) return [];
+    return [{ key, row: after || before, before, after }];
+  });
+}
+
+async function eachLimited(items, limit, run) {
+  let offset = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (offset < items.length) {
+      await run(items[offset++]);
+    }
+  }));
+}
+
+function workbench() {
+  let noticeTimer;
+  return {
+    wb: {
+      state: readWorkbenchState(), config: null, mine: [], recent: [], items: {}, failures: {},
+      entries: [], visible: [], active: null,
+      loading: false, fetchedAt: '', error: '', notice: '', failedSources: [], remaining: 0,
+      scope: 'all', project: '', version: '', viewId: '', viewName: '',
+      selected: '', section: 'queue', expanded: {}, worktrees: [], worktreeErrors: [],
+      linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
+      discussions: {}, discussionBusy: {}, discussionErrors: {},
+      searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0,
+      copyFallback: '',
+    },
+    wbGroups: WORKBENCH_GROUPS,
+    wbLinkOptions: WB_LINKS,
+
+    persistWorkbench() {
+      try {
+        localStorage.setItem(WORKBENCH_STORAGE, JSON.stringify(this.wb.state));
+      } catch {
+        this.setWorkbenchNotice('浏览器存储不可用，本次修改只在当前页面有效');
+      }
+    },
+    setWorkbenchNotice(message) {
+      this.wb.notice = message;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => { this.wb.notice = ''; }, 3500);
+    },
+
+    async refreshWorkbench(force = false) {
+      const wb = this.wb;
+      if (wb.loading) return;
+      wb.loading = true;
+      wb.error = '';
+      wb.failedSources = [];
+      wb.failures = {};
+      try {
+        const config = wb.config ? Promise.resolve(wb.config) : this.api('/api/workbench/config');
+        const overview = this.api('/api/overview?status=open' + (force ? '&force=1' : ''));
+        const recent = this.api('/api/recent?days=14' + (force ? '&force=1' : ''));
+        const worktrees = this.api('/api/workbench/worktrees' + (force ? '?force=1' : ''));
+        const [configResult, issuesResult, recentResult, treeResult] =
+          await Promise.allSettled([config, overview, recent, worktrees, this.loadMrs(force)]);
+        if (configResult.status === 'fulfilled') wb.config = configResult.value;
+        else wb.failedSources.push(configResult.reason.message);
+        if (issuesResult.status === 'fulfilled') {
+          wb.mine = Object.values(issuesResult.value.grouped).flatMap((status) => Object.values(status).flat());
+        } else wb.failedSources.push('Redmine 工单读取失败');
+        if (recentResult.status === 'fulfilled') wb.recent = recentResult.value.issues;
+        else wb.failedSources.push('近 14 天的工单读取失败');
+        if (treeResult.status === 'fulfilled') {
+          wb.worktrees = treeResult.value.worktrees;
+          wb.worktreeErrors = treeResult.value.errors;
+        } else if (wb.config?.worktreesConfigured) wb.failedSources.push('本机 worktree 读取失败');
+
+        const refs = new Map();
+        const add = (ref) => refs.set(refKey(ref), { ref });
+        for (const ref of wb.state.follows) add(ref);
+        for (const links of Object.values(wb.state.links)) {
+          for (const ref of Object.values(links)) if (ref) add(ref);
+        }
+        for (const mr of this.mrs) {
+          const ref = mrRef(mr);
+          const key = refKey(ref);
+          const wasOpen = wb.items[key]?.state === 'opened';
+          if (mr.state === 'opened' || wasOpen || refs.has(key)) refs.set(key, { ref, mr });
+        }
+        if (wb.config) {
+          wb.remaining = refs.size;
+          await eachLimited([...refs.values()], 4, async ({ ref, mr }) => {
+            try {
+              await this.readWorkbenchRef(ref, { force, sync: !force, mr });
+            } catch (err) {
+              wb.failures[refKey(ref)] = { ref, message: err.message };
+            } finally {
+              wb.remaining -= 1;
+            }
+          });
+        }
+        if (wb.failedSources.length) wb.error = wb.failedSources.join(' · ');
+        if (issuesResult.status === 'fulfilled') wb.fetchedAt = new Date().toISOString();
+      } catch (err) {
+        wb.error = err.message;
+      } finally {
+        wb.remaining = 0;
+        wb.loading = false;
+      }
+    },
+
+    async readWorkbenchRef(ref, { force = false, sync = false, mr } = {}) {
+      const params = new URLSearchParams({ kind: ref.kind, id: ref.id });
+      if (ref.kind === 'mr') {
+        params.set('project', ref.project);
+        if (sync) {
+          params.set('sync', '1');
+          if (mr?.updated_at) params.set('updated', mr.updated_at);
+          if (mr?.sha) params.set('head', mr.sha);
+          if (mr?.state) params.set('state', mr.state);
+          if (mr?.pipeline?.id) params.set('pipeline', mr.pipeline.id);
+          if (mr?.pipeline?.status) params.set('pipeline_status', mr.pipeline.status);
+        }
+      }
+      if (force) params.set('force', '1');
+      const result = await this.api('/api/workbench/lookup?' + params);
+      const item = result.kind === 'issue' ? result.issue : result.mr;
+      const canonical = result.kind === 'issue' ? issueRef(item) : mrRef(item);
+      const key = refKey(canonical);
+      this.wb.items[key] = item;
+      delete this.wb.failures[key];
+      return { key, ref: canonical, item };
+    },
+
+    buildWorkbenchEntries() {
+      const wb = this.wb;
+      const issues = new Map([...wb.recent, ...wb.mine].map((issue) => [refKey(issueRef(issue)), issue]));
+      const mine = new Set(issues.keys());
+      const followed = new Set(wb.state.follows.map(refKey));
+      const mrs = new Map(this.mrs.map((mr) => [refKey(mrRef(mr)), mr]));
+      const authored = new Set(mrs.keys());
+      for (const [key, item] of Object.entries(wb.items)) {
+        if (key.startsWith('issue:')) {
+          if (mine.has(key) || followed.has(key) || key === wb.selected) issues.set(key, item);
+        } else {
+          const summary = mrs.get(key);
+          const summaryUpdated = Date.parse(summary?.updated_at) || 0;
+          const detailUpdated = Date.parse(item.updated_at) || 0;
+          const changed = summary && summaryUpdated >= detailUpdated
+            && (summaryUpdated > detailUpdated || summary.state !== item.state || (summary.sha && summary.sha !== item.sha));
+          mrs.set(key, changed ? summary : item);
+        }
+      }
+      const linked = new Set();
+      const entries = [];
+      for (const [key, issue] of issues) {
+        const matches = new Map(this.mrsFor(issue).map((mr) => {
+          const mrKey = refKey(mrRef(mr));
+          return [mrKey, mrs.get(mrKey) || mr];
+        }));
+        const related = this.wbRelations(key);
+        if (related.mr) matches.set(refKey(mrRef(related.mr)), related.mr);
+        for (const mrKey of matches.keys()) linked.add(mrKey);
+        const associatedFollow = [...matches.keys()].some((mrKey) => followed.has(mrKey));
+        entries.push(workbenchEntry(issue, [...matches.values()], related, {
+          mine: mine.has(key), followed: followed.has(key) || associatedFollow,
+          inQueue: mine.has(key) || followed.has(key) || associatedFollow,
+        }));
+      }
+      for (const [key, mr] of mrs) {
+        const inQueue = !linked.has(key) && (followed.has(key) || (mr.state === 'opened' && authored.has(key)));
+        if (inQueue || key === wb.selected) {
+          entries.push(workbenchEntry(null, [mr], this.wbRelations(key), { mine: false, followed: followed.has(key), inQueue }));
+        }
+      }
+      return entries.sort((a, b) => b.urgency - a.urgency || b.updated - a.updated);
+    },
+
+    wbRelations(key) {
+      const refs = this.wb.state.links[key] || {};
+      const find = (ref) => ref && this.wb.items[refKey(ref)];
+      return {
+        mr: find(refs.mr), qa: find(refs.qa), dependency: find(refs.dependency),
+        qaRef: refs.qa, dependencyRef: refs.dependency,
+      };
+    },
+
+    updateWorkbenchProjection() {
+      const wb = this.wb;
+      const entries = this.buildWorkbenchEntries();
+      const visible = entries.filter((entry) => entry.inQueue
+        && (wb.scope === 'all' || (wb.scope === 'mine' ? entry.mine : entry.followed))
+        && (!wb.project || wb.project === entry.projectKey)
+        && (!wb.version || wb.version === entry.versionKey));
+      wb.entries = entries;
+      wb.visible = visible;
+      wb.active = wb.selected ? entries.find((entry) => entry.key === wb.selected) || null
+        : visible.find((entry) => entry.group === 'action') || visible[0] || null;
+    },
+    get wbProjects() {
+      return [...new Map(this.wb.entries.filter((entry) => entry.inQueue && entry.project)
+        .map((entry) => [entry.projectKey, entry.project]))]
+        .map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+    },
+    get wbVersions() {
+      const entries = this.wb.entries.filter((entry) => entry.inQueue && entry.versionKey && (!this.wb.project || entry.projectKey === this.wb.project));
+      return [...new Map(entries.map((entry) => [entry.versionKey, entry.version]))]
+        .map(([key, label]) => ({ key, label }));
+    },
+    get wbVisible() { return this.wb.visible; },
+    get wbActiveEntry() { return this.wb.active; },
+    get wbQueueGroups() {
+      const entries = this.wbVisible;
+      return WORKBENCH_GROUPS.map((group) => {
+        const matches = entries.filter((entry) => entry.group === group.key);
+        const expanded = Boolean(this.wb.expanded[group.key]);
+        return { ...group, total: matches.length, expanded, entries: expanded ? matches : matches.slice(0, group.limit) };
+      });
+    },
+    toggleWorkbenchQueue(key) { this.wb.expanded[key] = !this.wb.expanded[key]; },
+    get wbFailedLookups() { return Object.values(this.wb.failures); },
+    get wbVisibleWorktrees() {
+      const entry = this.wbActiveEntry;
+      if (!entry) return [];
+      const branches = new Set([entry.issue?.branch, ...entry.mrs.map((mr) => mr.source_branch)].filter(Boolean));
+      return this.wb.worktrees.filter((tree) => branches.has(tree.branch));
+    },
+
+    selectWorkbench(entry) {
+      this.wb.selected = entry.key;
+      this.wb.linkInput = '';
+      this.wb.linkError = '';
+      this.wb.section = 'queue';
+      if (this.tab !== 'workbench') this.switchTab('workbench');
+      if (entry.ref.kind === 'issue' && !this.wb.items[entry.key]?.relations) {
+        this.readWorkbenchRef(entry.ref).catch((err) => {
+          this.wb.failures[entry.key] = { ref: entry.ref, message: err.message };
+        });
+      }
+      if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
+        this.$nextTick(() => this.$refs.wbDetail?.scrollIntoView({ block: 'start' }));
+      }
+    },
+
+    isWorkbenchFollowed(ref) { return this.wb.state.follows.some((item) => refKey(item) === refKey(ref)); },
+    toggleWorkbenchFollow(ref) {
+      const follows = this.wb.state.follows;
+      const key = refKey(ref);
+      if (this.isWorkbenchFollowed(ref)) {
+        this.wb.state.follows = follows.filter((item) => refKey(item) !== key);
+        delete this.wb.failures[key];
+      } else {
+        this.wb.state.follows = [...follows, ref];
+        this.readWorkbenchRef(ref).catch((err) => { this.wb.failures[key] = { ref, message: err.message }; });
+      }
+      this.persistWorkbench();
+    },
+
+    async saveWorkbenchLink(entry) {
+      const wb = this.wb;
+      const option = WB_LINKS.find((link) => link.key === wb.linkKind);
+      if (wb.linkBusy || !option) return;
+      const ref = recognizeWorkbenchRef(wb.linkInput, wb.config);
+      if (!ref || ref.kind !== option.kind) {
+        wb.linkError = option.kind === 'mr' ? '请输入完整 MR 链接或项目路径!编号' : '请输入 Redmine 工单编号或链接';
+        return;
+      }
+      wb.linkBusy = true;
+      wb.linkError = '';
+      try {
+        const result = await this.readWorkbenchRef(ref);
+        if (result.key === entry.key || (option.key === 'dependency' && entry.mrs.some((mr) => refKey(mrRef(mr)) === result.key))) {
+          wb.linkError = '关联事项需要与当前事项不同';
+          return;
+        }
+        wb.state.links[entry.key] = { ...wb.state.links[entry.key], [option.key]: result.ref };
+        wb.linkInput = '';
+        this.persistWorkbench();
+      } catch (err) {
+        wb.linkError = err.message;
+      } finally {
+        wb.linkBusy = false;
+      }
+    },
+    clearWorkbenchLink(entry, role) {
+      const links = { ...this.wb.state.links[entry.key] };
+      delete links[role];
+      this.wb.state.links[entry.key] = links;
+      this.persistWorkbench();
+    },
+
+    async loadWorkbenchDiscussions(mr, force = false) {
+      const key = refKey(mrRef(mr));
+      const wb = this.wb;
+      if (wb.discussionBusy[key]) return;
+      wb.discussionBusy[key] = true;
+      delete wb.discussionErrors[key];
+      try {
+        const query = new URLSearchParams({ project: mr.project_id, id: mr.iid });
+        if (force) query.set('force', '1');
+        const data = await this.api('/api/workbench/discussions?' + query);
+        wb.discussions[key] = data.discussions;
+      } catch (err) {
+        wb.discussionErrors[key] = err.message;
+      } finally {
+        wb.discussionBusy[key] = false;
+      }
+    },
+
+    workbenchMrKey(mr) { return refKey(mrRef(mr)); },
+    wbDiscussionLabel(state) {
+      return ({ self: '我发起 · 未解决', replied: '我已回复 · 未解决', unanswered: '我尚未回复', open: '未解决' })[state];
+    },
+    workbenchIssueUrl(id) { return (this.wb.config?.redmineUrl || '') + '/issues/' + id; },
+
+    wbChangeFilters(resetVersion = false) {
+      if (resetVersion) this.wb.version = '';
+      this.wb.viewId = '';
+      this.wb.selected = '';
+    },
+    saveWorkbenchView() {
+      const wb = this.wb;
+      const name = wb.viewName.trim();
+      if (!name) return;
+      const existing = wb.state.views.find((view) => view.name === name);
+      const view = { id: existing?.id || String(Date.now()), name, scope: wb.scope, project: wb.project, version: wb.version };
+      wb.state.views = [...wb.state.views.filter((item) => item.id !== view.id), view];
+      wb.viewId = view.id;
+      wb.viewName = '';
+      this.persistWorkbench();
+    },
+    useWorkbenchView(id) {
+      const wb = this.wb;
+      const view = wb.state.views.find((item) => item.id === id);
+      if (!view) return;
+      wb.viewId = view.id;
+      wb.scope = view.scope;
+      wb.project = view.project;
+      wb.version = view.version;
+      wb.selected = '';
+    },
+    get wbSnapshotKey() {
+      return JSON.stringify([this.wb.scope, this.wb.project, this.wb.version]);
+    },
+    get wbBaseline() { return this.wb.state.snapshots[this.wbSnapshotKey]; },
+    get wbSnapshotChanges() {
+      return this.wbBaseline ? diffSnapshots(this.wbBaseline.rows, snapshotRows(this.wbVisible)) : [];
+    },
+    get wbSnapshotReady() {
+      return Boolean(this.wb.fetchedAt && !this.wb.loading && !this.wb.error
+        && !this.wbFailedLookups.length && (!this.wb.config?.gitlabAvailable || this.mrStatus?.available !== false));
+    },
+    saveWorkbenchSnapshot() {
+      if (!this.wbSnapshotReady) return;
+      const snapshots = { ...this.wb.state.snapshots };
+      delete snapshots[this.wbSnapshotKey];
+      snapshots[this.wbSnapshotKey] = { at: new Date().toISOString(), rows: snapshotRows(this.wbVisible) };
+      this.wb.state.snapshots = Object.fromEntries(Object.entries(snapshots).slice(-12));
+      this.persistWorkbench();
+      this.setWorkbenchNotice('已保存当前视图快照');
+    },
+    copyWorkbenchBrief() {
+      const changes = this.wbSnapshotChanges;
+      const name = this.wb.state.views.find((view) => view.id === this.wb.viewId)?.name || '当前工作台视图';
+      const lines = changes.map(({ row, before, after }) => {
+        const label = row.url ? '[' + row.label + '](' + row.url + ')' : row.label;
+        if (!before) return '- 新增 ' + label + ' ' + row.title + ' · ' + after.state;
+        if (!after) return '- 离开当前范围 ' + label + ' ' + row.title;
+        return '- ' + label + ' ' + row.title + ' · ' + before.state + ' → ' + after.state;
+      });
+      return this.copyWorkbenchText(['## ' + name + '进展', '', ...lines].join('\n'));
+    },
+
+    async copyWorkbenchText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        this.setWorkbenchNotice('已复制');
+      } catch {
+        this.wb.copyFallback = text;
+        this.$nextTick(() => this.$refs.wbCopyText?.select());
+      }
+    },
+    copyWorkbenchContext(entry) {
+      const lines = [entry.label + ' ' + entry.title, entry.url, entry.status && 'Redmine / MR 状态：' + entry.status];
+      for (const mr of entry.mrs) {
+        lines.push('MR !' + mr.iid + ' ' + mr.web_url + ' · ' + (mr.source_branch || '分支未知') + ' → ' + mr.target_branch
+          + (mr.pipeline?.status ? ' · CI ' + mr.pipeline.status : ''));
+      }
+      for (const tree of this.wbVisibleWorktrees) lines.push('工作区：' + tree.path + ' · ' + tree.branch);
+      if (entry.qa) lines.push('测试工单：' + entry.qa.url + ' · ' + entry.qa.status);
+      if (entry.dependency) lines.push('前置 MR：' + entry.dependency.web_url + ' · ' + entry.dependency.state);
+      lines.push(...entry.actions.map((reason) => '待处理：' + reason), ...entry.waits.map((reason) => '等待：' + reason));
+      return this.copyWorkbenchText(lines.filter(Boolean).join('\n'));
+    },
+
+    openWorkbenchSearch() {
+      this.wb.searchOpen = true;
+      this.wb.searchIndex = 0;
+      this.$nextTick(() => this.$refs.wbSearchInput?.focus());
+    },
+    closeWorkbenchSearch() {
+      this.wb.searchOpen = false;
+      this.wb.searchId += 1;
+      this.wb.searchBusy = false;
+      this.$nextTick(() => this.$refs.wbSearchButton?.focus());
+    },
+    clearWorkbenchLookup() {
+      this.wb.searchRemote = null;
+      this.wb.searchError = '';
+      this.wb.searchBusy = false;
+      this.wb.searchIndex = 0;
+      this.wb.searchId += 1;
+    },
+    get wbCanLookup() { return Boolean(recognizeWorkbenchRef(this.wb.query, this.wb.config)); },
+    get wbSearchMatches() {
+      const query = this.wb.query.trim().toLowerCase();
+      const exact = recognizeWorkbenchRef(this.wb.query, this.wb.config);
+      const records = new Map();
+      for (const issue of [...this.wb.mine, ...this.wb.recent, ...Object.values(this.overview?.grouped || {}).flatMap((s) => Object.values(s).flat()),
+        ...(this.recent?.issues || [])]) records.set(refKey(issueRef(issue)), { ref: issueRef(issue), item: issue });
+      for (const mr of this.mrs) records.set(refKey(mrRef(mr)), { ref: mrRef(mr), item: mr });
+      for (const [key, item] of Object.entries(this.wb.items)) {
+        records.set(key, { ref: key.startsWith('issue:') ? issueRef(item) : mrRef(item), item });
+      }
+      const candidates = [];
+      for (const [key, { ref, item }] of records) {
+        const issue = ref.kind === 'issue';
+        const label = (issue ? '#' : '!') + ref.id;
+        const title = (issue ? item.subject : item.title) || '';
+        const project = (issue ? item.project : item.project_path) || '';
+        const branch = ((issue ? item.branch : item.source_branch) || '').toLowerCase();
+        const search = [label, title, project, branch].join(' ').toLowerCase();
+        const isExact = exact && exact.id === ref.id && exact.kind === ref.kind
+          && (!exact.project || exact.project === ref.project || exact.project.toLowerCase() === project.toLowerCase());
+        const explicitMr = /^![1-9]\d{0,14}$/.test(query);
+        const score = isExact || query === label || (query && query === branch) ? 3
+          : explicitMr || exact ? 0 : query && search.includes(query) ? 1 : 0;
+        if (!query || score) candidates.push({ key, ref, item, label, title, project, score });
+      }
+      const result = candidates.sort((a, b) => b.score - a.score).slice(0, 10);
+      if (this.wb.searchRemote) {
+        return [this.wb.searchRemote, ...result.filter((item) => item.key !== this.wb.searchRemote.key)].slice(0, 10);
+      }
+      return result;
+    },
+    shiftWorkbenchSearch(offset) {
+      const length = this.wbSearchMatches.length;
+      if (length) this.wb.searchIndex = (this.wb.searchIndex + offset + length) % length;
+    },
+    async submitWorkbenchSearch() {
+      const query = this.wb.query.trim();
+      const result = this.wbSearchMatches[this.wb.searchIndex];
+      if (result || !query) {
+        if (result) this.openWorkbenchResult(result);
+        return;
+      }
+      await this.lookupWorkbenchSearch();
+    },
+    async lookupWorkbenchSearch() {
+      const wb = this.wb;
+      const ref = recognizeWorkbenchRef(wb.query, wb.config);
+      if (!ref) {
+        wb.searchError = '可远程查找工单编号、完整链接或项目路径!编号';
+        return;
+      }
+      const id = ++wb.searchId;
+      wb.searchBusy = true;
+      wb.searchError = '';
+      try {
+        const result = await this.readWorkbenchRef(ref);
+        if (id !== wb.searchId) return;
+        const issue = ref.kind === 'issue';
+        wb.searchIndex = 0;
+        wb.searchRemote = { ...result, label: (issue ? '#' : '!') + ref.id,
+          title: issue ? result.item.subject : result.item.title,
+          project: issue ? result.item.project : result.item.project_path };
+      } catch (err) {
+        if (id === wb.searchId) wb.searchError = err.message;
+      } finally {
+        if (id === wb.searchId) wb.searchBusy = false;
+      }
+    },
+    openWorkbenchResult(result) {
+      this.wb.items[result.key] = result.item;
+      this.closeWorkbenchSearch();
+      this.selectWorkbench(result);
+    },
+    trapWorkbenchFocus(event) {
+      const targets = [...event.currentTarget.querySelectorAll('input, button, textarea, a[href]')]
+        .filter((element) => !element.disabled && element.getClientRects().length);
+      const first = targets[0];
+      const last = targets[targets.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    },
+  };
+}

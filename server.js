@@ -15,6 +15,7 @@ const https = require('https');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createWorkbenchApi } = require('./workbench-server');
 
 // ────────────────────────────────────────────────────────────
 // 配置（环境变量优先）
@@ -153,14 +154,17 @@ function getJson(urlStr, headers = {}, timeoutMs = 15000) {
       },
       (res) => {
         let body = '';
+        res.setEncoding('utf8');
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
           if (res.statusCode >= 400) {
-            reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+            const error = new Error(`HTTP ${res.statusCode}: ${body.slice(0, 200)}`);
+            error.statusCode = res.statusCode;
+            reject(error);
             return;
           }
           try {
-            resolve(JSON.parse(body));
+            resolve({ data: JSON.parse(body), headers: res.headers });
           } catch (e) {
             reject(new Error(`JSON 解析失败: ${e.message}`));
           }
@@ -177,24 +181,34 @@ function getJson(urlStr, headers = {}, timeoutMs = 15000) {
 async function redmineGet(endpoint, params = {}, timeoutMs = 15000) {
   const qs = new URLSearchParams(params).toString();
   try {
-    return await getJson(`${REDMINE_URL}${endpoint}.json${qs ? '?' + qs : ''}`, {
+    const { data } = await getJson(`${REDMINE_URL}${endpoint}.json${qs ? '?' + qs : ''}`, {
       'X-Redmine-API-Key': REDMINE_API_KEY,
     }, timeoutMs);
+    return data;
   } catch (e) {
-    throw new Error(`Redmine ${e.message}`);
+    const error = new Error(`Redmine ${e.message}`);
+    error.statusCode = e.statusCode;
+    throw error;
   }
 }
 
-/** GitLab REST GET */
-async function gitlabGet(endpoint, params = {}) {
+/** GitLab REST GET，保留分页响应头 */
+async function gitlabRequest(endpoint, params = {}) {
   const qs = new URLSearchParams(params).toString();
   try {
     return await getJson(`${GITLAB_URL}/api/v4${endpoint}${qs ? '?' + qs : ''}`, {
       'PRIVATE-TOKEN': GITLAB_TOKEN,
     });
   } catch (e) {
-    throw new Error(`GitLab ${e.message}`);
+    const error = new Error(`GitLab ${e.message}`);
+    error.statusCode = e.statusCode;
+    throw error;
   }
+}
+
+async function gitlabGet(endpoint, params) {
+  const { data } = await gitlabRequest(endpoint, params);
+  return data;
 }
 
 /** 带并发上限的 map，失败即整体失败 */
@@ -280,14 +294,32 @@ async function redmineGetAllIssues(params = {}) {
 // ────────────────────────────────────────────────────────────
 
 const cache = new Map(); // key -> { at, value }
+const pending = new Map();
+const MAX_CACHE_ENTRIES = 700;
 
-/** TTL 缓存包装；force=true 绕过缓存强制拉新（手动刷新用）。失败不写缓存。 */
+/** TTL 可以根据已缓存的值计算。手动强刷绕过缓存，失败不写缓存。 */
 async function withCache(key, ttl, force, producer) {
   const hit = cache.get(key);
-  if (!force && hit && Date.now() - hit.at < ttl) return hit.value;
-  const value = await producer();
-  cache.set(key, { at: Date.now(), value });
-  return value;
+  if (!force && hit) {
+    const maxAge = typeof ttl === 'function' ? ttl(hit.value) : ttl;
+    if (Date.now() - hit.at < maxAge) return hit.value;
+  }
+  const active = pending.get(key);
+  if (active && (!force || active.force)) return active.promise;
+
+  const request = { force, promise: null };
+  request.promise = Promise.resolve().then(producer).then((value) => {
+    if (pending.get(key) === request) {
+      cache.delete(key);
+      cache.set(key, { at: Date.now(), value });
+      if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+    }
+    return value;
+  }).finally(() => {
+    if (pending.get(key) === request) pending.delete(key);
+  });
+  pending.set(key, request);
+  return request.promise;
 }
 
 // ────────────────────────────────────────────────────────────
@@ -341,9 +373,13 @@ function simplifyIssue(issue) {
     subject: issue.subject,
     tracker: issue.tracker ? issue.tracker.name : '',
     status: issue.status ? issue.status.name : '',
+    is_closed: issue.status?.is_closed ?? null,
     priority: issue.priority ? issue.priority.name : '',
     project: issue.project ? issue.project.name : '',
+    project_id: issue.project?.id ?? null,
+    assignee: issue.assigned_to?.name || '',
     version: issue.fixed_version ? issue.fixed_version.name : '',
+    version_id: issue.fixed_version?.id ?? null,
     updated_on: issue.updated_on,
     created_on: issue.created_on,
     due_date: issue.due_date,
@@ -354,20 +390,22 @@ function simplifyIssue(issue) {
 }
 
 /** 把扁平 issue 列表重组成 {版本: {状态: [issue]}} 嵌套结构，并统计汇总 */
-function groupByVersionAndStatus(issues) {
-  const grouped = {};
-  const statusCount = {};
-  const trackerCount = {};
-  const versionCount = {};
+function groupByVersionAndStatus(issues, closedStatuses = new Map()) {
+  const grouped = Object.create(null);
+  const statusCount = Object.create(null);
+  const trackerCount = Object.create(null);
+  const versionCount = Object.create(null);
 
   for (const issue of issues) {
     const version = issue.fixed_version ? issue.fixed_version.name : '（无版本）';
     const status = issue.status ? issue.status.name : '未知';
     const tracker = issue.tracker ? issue.tracker.name : '其他';
 
-    if (!grouped[version]) grouped[version] = {};
+    if (!grouped[version]) grouped[version] = Object.create(null);
     if (!grouped[version][status]) grouped[version][status] = [];
-    grouped[version][status].push(simplifyIssue(issue));
+    const item = simplifyIssue(issue);
+    item.is_closed = item.is_closed ?? closedStatuses.get(issue.status?.id) ?? null;
+    grouped[version][status].push(item);
 
     statusCount[status] = (statusCount[status] || 0) + 1;
     trackerCount[tracker] = (trackerCount[tracker] || 0) + 1;
@@ -377,6 +415,16 @@ function groupByVersionAndStatus(issues) {
   return { grouped, statusCount, trackerCount, versionCount, total: issues.length };
 }
 
+async function getClosedStatusFlags(issues) {
+  if (!issues.some((issue) => issue.status && issue.status.is_closed == null)) return new Map();
+  try {
+    return new Map((await fetchIssueStatuses()).map((status) => [status.id, status.is_closed]));
+  } catch (err) {
+    console.error('[工单状态] 无法读取关闭状态:', err.message);
+    return new Map();
+  }
+}
+
 // ────────────────────────────────────────────────────────────
 // GitLab MR
 // ────────────────────────────────────────────────────────────
@@ -384,10 +432,15 @@ function groupByVersionAndStatus(issues) {
 /** 精简 MR 字段（关联匹配和徽标展示够用） */
 function simplifyMr(mr) {
   const refFull = mr.references && mr.references.full ? String(mr.references.full) : '';
+  const pipeline = mr.head_pipeline || mr.pipeline;
+  let projectPath = refFull.split('!')[0];
+  if (!projectPath && GITLAB_URL && mr.web_url?.startsWith(GITLAB_URL + '/')) {
+    projectPath = mr.web_url.slice(GITLAB_URL.length + 1).split('/-/merge_requests/')[0];
+  }
   return {
     iid: mr.iid,
     project_id: mr.project_id,
-    project_path: refFull ? refFull.split('!')[0] : '',
+    project_path: projectPath,
     title: mr.title || '',
     state: mr.state || 'opened', // opened | merged | closed | locked
     draft: Boolean(mr.draft || mr.work_in_progress),
@@ -398,6 +451,8 @@ function simplifyMr(mr) {
     target_branch: mr.target_branch || '',
     web_url: mr.web_url || '',
     updated_at: mr.updated_at || '',
+    sha: mr.sha || '',
+    pipeline: pipeline ? { id: pipeline.id, status: pipeline.status, url: pipeline.web_url || '', updated_at: pipeline.updated_at || '' } : null,
   };
 }
 
@@ -434,20 +489,22 @@ async function fetchMyMrs() {
 // API 接口
 // ────────────────────────────────────────────────────────────
 
-/** GET /api/overview?status=open|closed|*&force=1 — 我的 issue 按版本+状态分组 */
+/** GET /api/overview?status=open|closed|*&sort=priority&force=1 — 我的 issue 按版本+状态分组 */
 async function handleOverview(res, query) {
   const statusScope = query.status || 'open';
+  const sort = query.sort === 'priority' ? 'priority' : 'recent';
   const result = await withCache(
-    `overview:${statusScope}`,
+    `overview:${statusScope}:${sort}`,
     OVERVIEW_CACHE_TTL,
     query.force === '1',
     async () => {
       const data = await redmineGetAllIssues({
         assigned_to_id: 'me',
         status_id: statusScope,
-        sort: 'updated_on:desc',
+        sort: sort === 'priority' ? 'priority:desc,updated_on:desc,id:desc' : 'updated_on:desc,id:desc',
       });
-      const result = groupByVersionAndStatus(data.issues || []);
+      const closedStatuses = statusScope === '*' ? await getClosedStatusFlags(data.issues) : undefined;
+      const result = groupByVersionAndStatus(data.issues, closedStatuses);
       result.scope = statusScope;
       result.totalCount = data.total_count;
       result.fetchedAt = new Date().toISOString();
@@ -469,13 +526,17 @@ async function handleRecent(res, query) {
       updated_on: `>=${sinceStr}`,
       sort: 'updated_on:desc',
     });
+    const flags = await getClosedStatusFlags(data.issues);
     return {
       days,
       since: sinceStr,
       total: (data.issues || []).length,
       totalCount: data.total_count,
       fetchedAt: new Date().toISOString(),
-      issues: (data.issues || []).map(simplifyIssue),
+      issues: data.issues.map((issue) => ({
+        ...simplifyIssue(issue),
+        is_closed: issue.status?.is_closed ?? flags.get(issue.status?.id) ?? null,
+      })),
     };
   });
   sendJson(res, 200, result);
@@ -505,7 +566,8 @@ async function handleMrPipeline(res, query) {
       sort: 'desc',
     });
     const p = Array.isArray(list) && list[0];
-    if (!p) return { status: 'none' };
+    const fetchedAt = new Date().toISOString();
+    if (!p) return { status: 'none', fetchedAt };
     return {
       id: p.id,
       status: p.status,
@@ -516,9 +578,30 @@ async function handleMrPipeline(res, query) {
       created_at: p.created_at || null,
       started_at: p.started_at || null,
       finished_at: p.finished_at || null,
+      fetchedAt,
     };
   });
   sendJson(res, 200, data);
+}
+
+async function gitlabGetPages(endpoint) {
+  const items = new Map();
+  let page = 1;
+  while (true) {
+    const { data, headers } = await gitlabRequest(endpoint, { per_page: 100, page });
+    if (!Array.isArray(data)) throw new Error('GitLab 返回了无效的列表');
+    for (const item of data) items.set(item.id, item);
+
+    const link = (headers.link || '').match(/<([^>]+)>\s*;\s*rel="?next"?(?=\s*(?:,|;|$))/i);
+    const next = link ? new URL(link[1], GITLAB_URL).searchParams.get('page') : headers['x-next-page'];
+    if (!next) break;
+    const nextPage = Number(next);
+    if (!Number.isSafeInteger(nextPage) || nextPage <= page) {
+      throw new Error('GitLab 返回了无效的分页');
+    }
+    page = nextPage;
+  }
+  return [...items.values()];
 }
 
 /** GET /api/mr-jobs?project_id=&pipeline_id=&force=1 — 某条流水线的 job 列表（按需，60s 缓存） */
@@ -534,8 +617,8 @@ async function handleMrJobs(res, query) {
     return;
   }
   const data = await withCache(`jobs:${projectId}:${pipelineId}`, PIPELINE_CACHE_TTL, query.force === '1', async () => {
-    const list = await gitlabGet(`/projects/${projectId}/pipelines/${pipelineId}/jobs`, { per_page: 30 });
-    const jobs = (Array.isArray(list) ? list : [])
+    const list = await gitlabGetPages(`/projects/${projectId}/pipelines/${pipelineId}/jobs`);
+    const jobs = list
       .map((j) => ({
         id: j.id,
         name: j.name || '',
@@ -551,14 +634,21 @@ async function handleMrJobs(res, query) {
   sendJson(res, 200, data);
 }
 
+async function fetchIssueStatuses() {
+  return withCache('issue-statuses', OVERVIEW_CACHE_TTL, false, async () => {
+    const data = await redmineGet('/issue_statuses', { limit: 0 });
+    return data.issue_statuses || [];
+  });
+}
+
 /** GET /api/meta — 状态/tracker 元信息，供前端配色与分组用 */
 async function handleMeta(res) {
   const [statuses, trackers] = await Promise.all([
-    redmineGet('/issue_statuses', { limit: 0 }),
+    fetchIssueStatuses(),
     redmineGet('/trackers', { limit: 0 }),
   ]);
   sendJson(res, 200, {
-    statuses: (statuses.issue_statuses || []).map((s) => ({ name: s.name, is_closed: s.is_closed })),
+    statuses: statuses.map((s) => ({ name: s.name, is_closed: s.is_closed })),
     trackers: (trackers.trackers || []).map((t) => ({ name: t.name })),
     redmineUrl: REDMINE_URL,
   });
@@ -580,15 +670,30 @@ async function handleUser(res) {
 // HTTP 服务
 // ────────────────────────────────────────────────────────────
 
+const handleWorkbench = createWorkbenchApi({
+  redmineUrl: REDMINE_URL, gitlabUrl: GITLAB_URL, gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
+  redmineGet, gitlabGet, gitlabGetPages, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson,
+});
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const query = Object.fromEntries(url.searchParams);
 
   try {
+    if (url.pathname.startsWith('/api/workbench/')) {
+      await handleWorkbench(req, res, url);
+      return;
+    }
     switch (url.pathname) {
       case '/':
       case '/index.html':
         serveStatic(res, path.join(__dirname, 'index.html'), 'text/html; charset=utf-8');
+        break;
+      case '/workbench.js':
+        serveStatic(res, path.join(__dirname, 'workbench.js'), 'application/javascript; charset=utf-8');
+        break;
+      case '/workbench.css':
+        serveStatic(res, path.join(__dirname, 'workbench.css'), 'text/css; charset=utf-8');
         break;
       case '/api/overview':
         await handleOverview(res, query);

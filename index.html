@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark">
 <title>Redmine 看板</title>
+<script>
+  if (location.protocol === 'file:') document.documentElement.classList.add('local-file');
+</script>
+<link rel="stylesheet" href="./workbench.css">
+<script defer src="./workbench.js"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1318'/%3E%3Crect x='1' y='1' width='30' height='30' rx='6' fill='none' stroke='%23e8a848' stroke-opacity='0.55'/%3E%3Ctext x='16' y='21' font-family='Menlo,monospace' font-size='12' font-weight='700' fill='%23e8a848' text-anchor='middle'%3ERB%3C/text%3E%3C/svg%3E">
 <!-- Alpine.js 轻量响应式框架 + collapse 插件（注意顺序：插件先于核心） -->
 <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/collapse@3.x.x/dist/cdn.min.js"></script>
@@ -94,6 +99,14 @@
   .mono { font-family: var(--mono); }
 
   .container { max-width: 1680px; margin: 0 auto; padding: 0 32px; }
+  .local-file-help { display: none; }
+  .local-file .header, .local-file .container { display: none; }
+  .local-file .local-file-help {
+    display: block; max-width: 520px; margin: 12vh auto 0; padding: 24px;
+  }
+  .local-file-help h1 { margin-bottom: 12px; font-size: 22px; }
+  .local-file-help p + p { margin-top: 10px; }
+  .local-file-help a { color: var(--accent-strong); }
 
   /* ── 图标 ── */
   .ic { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
@@ -179,18 +192,16 @@
   .stat-chip {
     display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 7px 11px;
     border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface);
-    font-size: 12px; color: var(--dim);
+    font-size: 12px; color: var(--dim); cursor: pointer;
     transition: border-color 0.15s;
   }
-  .stat-chip:hover { border-color: var(--line); }
+  .stat-chip:hover { border-color: var(--line); color: var(--text); }
+  .stat-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
   .stat-chip b { color: var(--text); font-weight: 600; }
   .stat-chip .num { font-family: var(--mono); color: var(--text); font-weight: 600; }
   .stat-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--st-new)); flex-shrink: 0; }
   .stat-side { margin-left: auto; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 4px; }
-  .mr-stat { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); }
-  .mr-stat .ic { width: 13px; height: 13px; color: var(--teal); }
-  .mr-stat b { font-family: var(--mono); color: var(--text); font-weight: 600; }
-  .mr-stat .bad b { color: var(--bad); }
+  .stat-chip .ic { width: 13px; height: 13px; }
   .sync-note { color: var(--mute); font-size: 11px; font-family: var(--mono); white-space: nowrap; }
 
   /* ── MR 不可用提示 ── */
@@ -227,6 +238,8 @@
   .filter-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .filter-label { color: var(--mute); font-size: 11px; white-space: nowrap; }
   .filter-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+  .toolbar-select { min-width: 0; }
+  .toolbar-select select { max-width: min(44vw, 220px); }
   .filter-chip {
     min-height: 30px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px;
     background: transparent; color: var(--dim); font-size: 11.5px; cursor: pointer;
@@ -255,7 +268,7 @@
     color: var(--dim); transition: color 0.15s, border-color 0.15s;
     max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .v-count { font-family: var(--mono); font-size: 11px; color: var(--mute); }
+  .v-count { flex-shrink: 0; font-family: var(--mono); font-size: 11px; color: var(--mute); }
   .v-count b { color: var(--dim); font-weight: 600; }
   .version-body { padding: 6px 0 26px; }
 
@@ -324,6 +337,11 @@
   }
   .issue-id:hover { color: var(--accent-strong); background: var(--accent-soft); }
   .issue-subject { font-size: 13px; line-height: 1.55; color: var(--text); word-break: break-word; }
+  .project-label {
+    min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--dim); font-size: 11px;
+  }
+  .issue-project { display: block; margin-top: 4px; }
   .issue-meta {
     display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
     margin-top: 9px; font-size: 11px; color: var(--mute);
@@ -421,6 +439,8 @@
   .tl-head h2 { font-size: 13.5px; font-weight: 600; }
   .tl-head .count { font-family: var(--mono); font-size: 11px; color: var(--mute); }
   .tl-head .sync-note { margin-left: auto; }
+  .tl-day { padding: 9px 18px; border-block: 1px solid var(--line-soft); color: var(--dim); font-size: 11.5px; }
+  .tl-day-group:first-of-type .tl-day { border-top: 0; }
   .tl-row {
     display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 11px 18px;
     border-bottom: 1px solid var(--line-soft); cursor: pointer;
@@ -428,7 +448,8 @@
   }
   .tl-row:hover { background: var(--surface-2); }
   .tl-row:last-child { border-bottom: 0; }
-  .tl-date { font-family: var(--mono); font-size: 11.5px; color: var(--mute); min-width: 96px; }
+  .tl-date { font-family: var(--mono); font-size: 11.5px; color: var(--mute); flex-shrink: 0; }
+  .tl-project { max-width: min(23vw, 140px); }
   .tl-id { font-family: var(--mono); font-size: 11.5px; color: var(--accent-strong); flex-shrink: 0; }
   .tl-subject { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tl-mrs { display: inline-flex; gap: 5px; flex-shrink: 0; }
@@ -532,6 +553,10 @@
   .mm-k { font-size: 10.5px; color: var(--mute); letter-spacing: 0.04em; }
   .mm-v { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .modal-jobs { display: flex; flex-direction: column; gap: 4px; }
+  .job-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 4px 0 7px; font-size: 12px; }
+  .job-summary .filter-chip { margin-left: auto; }
+  .job-failed-count, .job-reason { color: var(--bad); }
+  .job-running-count { color: var(--pri-high); }
   .job-row {
     display: flex; align-items: center; gap: 9px; padding: 7px 10px;
     border: 1px solid var(--line-soft); border-radius: 8px;
@@ -544,7 +569,10 @@
   .job-row.job-fail .ic { color: var(--bad); }
   .job-row.job-run .ic { color: var(--pri-high); }
   .job-stage { font-size: 10.5px; color: var(--mute); min-width: 64px; flex-shrink: 0; }
-  .job-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .job-details { flex: 1; min-width: 0; }
+  .job-name, .job-reason { display: block; overflow-wrap: anywhere; }
+  .job-name { color: var(--text); }
+  .job-reason { margin-top: 3px; font-size: 11px; }
   .job-dur { font-size: 11px; color: var(--mute); flex-shrink: 0; }
   .jobs-empty {
     padding: 26px 0; display: flex; justify-content: center; align-items: center; gap: 8px;
@@ -606,15 +634,24 @@
     .status-cols { display: grid; grid-template-columns: 1fr; }
     .status-col { padding-left: 0; border-left: 0; }
     .tl-row { flex-wrap: wrap; gap: 7px 10px; }
-    .tl-date { min-width: 88px; }
+    .tl-head { flex-wrap: wrap; }
+    .tl-project { max-width: min(38vw, 180px); }
     .tl-subject { order: 3; flex-basis: 100%; white-space: normal; }
+    .job-stage { min-width: 0; max-width: 24%; overflow-wrap: anywhere; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
   }
 </style>
 </head>
-<body x-data="dashboard()" x-init="init()" @keydown.window="globalKeys($event)">
+<body x-data="dashboard()" x-effect="updateDashboardProjection()" @keydown.window="globalKeys($event)">
+
+<main class="local-file-help">
+  <h1>请通过本地服务打开看板</h1>
+  <p>看板通过本地服务读取 Redmine 和 GitLab 数据。</p>
+  <p>在项目目录运行 <code>node start.js</code>，然后<a href="http://127.0.0.1:7788/">打开本地看板</a>。</p>
+  <p>如果设置了其他端口，请访问启动日志显示的本地地址。</p>
+</main>
 
 <!-- ══ SVG 图标库（内联 sprite，零依赖）══ -->
 <svg style="display:none" aria-hidden="true">
@@ -649,6 +686,9 @@
     </div>
 
     <div class="tabs" role="tablist">
+      <button class="tab" x-show="hasWorkbench" :class="tab==='workbench' ? 'active' : ''" role="tab" :aria-selected="tab==='workbench'" @click="switchTab('workbench')">
+        工作台
+      </button>
       <button class="tab" :class="tab==='board' ? 'active' : ''" role="tab" :aria-selected="tab==='board'" @click="switchTab('board')">
         <svg class="ic"><use href="#i-grid"/></svg>看板
       </button>
@@ -658,10 +698,14 @@
     </div>
 
     <div class="controls">
+      <button class="wb-search-trigger" x-show="hasWorkbench" type="button" x-ref="wbSearchButton" @click="openWorkbenchSearch()"
+              aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>全局查找</span><kbd>⌘K</kbd>
+      </button>
       <template x-if="tab==='board'">
         <div class="select-wrap">
           <label for="scope-select">显示</label>
-          <select id="scope-select" x-model="statusScope" @change="onScopeChange()">
+          <select id="scope-select" x-model="statusScope" @change="onScopeChange($event.target.value)">
             <option value="open">进行中</option>
             <option value="*">全部</option>
             <option value="closed">已关闭</option>
@@ -671,7 +715,7 @@
       <template x-if="tab==='recent'">
         <div class="select-wrap">
           <label for="days-select">时间</label>
-          <select id="days-select" x-model="recentDays" @change="onDaysChange()">
+          <select id="days-select" x-model="recentDays" @change="onDaysChange($event.target.value)">
             <option value="3">近 3 天</option>
             <option value="7">近 7 天</option>
             <option value="14">近 14 天</option>
@@ -679,7 +723,7 @@
           </select>
         </div>
       </template>
-      <button class="icon-btn" type="button" title="重新同步（每 5 分钟自动同步）" aria-label="重新同步" @click="refreshAll(true)" :disabled="loading">
+      <button class="icon-btn" type="button" title="重新同步（每 5 分钟自动同步）" aria-label="重新同步" @click="refreshAll(true)" :disabled="syncing">
         <svg class="ic" :class="syncing && 'spin'"><use href="#i-refresh"/></svg>
       </button>
     </div>
@@ -687,6 +731,196 @@
 </div>
 
 <div class="container">
+
+  <template x-if="tab === 'workbench'">
+    <main class="wb">
+      <div class="wb-heading">
+        <div>
+          <h2>交付工作台</h2>
+          <p class="wb-sync" role="status" x-text="wb.loading ? (wb.remaining ? '正在核对 ' + wb.remaining + ' 项' : '同步中…') : wb.fetchedAt ? '同步于 ' + formatSyncTime(wb.fetchedAt) : ''"></p>
+        </div>
+        <div class="wb-actions">
+          <button type="button" class="filter-chip" :aria-pressed="wb.section === 'brief'"
+                  @click="wb.section = wb.section === 'brief' ? 'queue' : 'brief'"
+                  x-text="wb.section === 'brief' ? '返回队列' : '简报变化'"></button>
+        </div>
+      </div>
+
+      <div class="wb-controls">
+        <label class="select-wrap toolbar-select"><span>范围</span>
+          <select x-model="wb.scope" aria-label="工作台范围" @change="wbChangeFilters()">
+            <option value="all">全部事项</option><option value="mine">Redmine 指派给我</option><option value="followed">我关注</option>
+          </select>
+        </label>
+        <label class="select-wrap toolbar-select"><span>项目</span>
+          <select x-model="wb.project" aria-label="工作台项目" @change="wbChangeFilters(true)">
+            <option value="">全部项目</option>
+            <template x-for="project in wbProjects" :key="project.key"><option :value="project.key" x-text="project.label"></option></template>
+          </select>
+        </label>
+        <label class="select-wrap toolbar-select"><span>版本</span>
+          <select x-model="wb.version" aria-label="工作台版本" @change="wbChangeFilters()">
+            <option value="">全部版本</option>
+            <template x-for="version in wbVersions" :key="version.key"><option :value="version.key" x-text="version.label"></option></template>
+          </select>
+        </label>
+        <label class="select-wrap toolbar-select" x-show="wb.state.views.length"><span>视图</span>
+          <select :value="wb.viewId" aria-label="打开保存的视图" @change="useWorkbenchView($event.target.value)">
+            <option value="" :selected="!wb.viewId">当前筛选</option>
+            <template x-for="view in wb.state.views" :key="view.id">
+              <option :value="view.id" :selected="view.id === wb.viewId" x-text="view.name"></option>
+            </template>
+          </select>
+        </label>
+        <form class="wb-inline wb-save-view" @submit.prevent="saveWorkbenchView()">
+          <input type="text" x-model="wb.viewName" maxlength="48" aria-label="视图名称" placeholder="视图名称">
+          <button class="filter-chip" type="submit" :disabled="!wb.viewName.trim()">保存视图</button>
+        </form>
+      </div>
+
+      <template x-if="wb.error || wbFailedLookups.length || wb.worktreeErrors.length">
+        <details class="wb-warning">
+          <summary>部分数据需要重试 <span x-text="[wb.error, wbFailedLookups.length ? wbFailedLookups.length + ' 项查询失败' : '', wb.worktreeErrors.length ? wb.worktreeErrors.length + ' 个工作区不可读' : ''].filter(Boolean).join(' · ')"></span></summary>
+          <template x-for="failure in wbFailedLookups" :key="failure.ref.kind + failure.ref.project + failure.ref.id">
+            <div class="wb-warning-item" x-text="(failure.ref.kind === 'issue' ? '#' + failure.ref.id : failure.ref.project + '!' + failure.ref.id) + ' · ' + failure.message"></div>
+          </template>
+          <p x-show="wb.worktreeErrors.length" x-text="wb.worktreeErrors.join('、')"></p>
+          <button class="filter-chip" type="button" @click="refreshWorkbench(true)" :disabled="wb.loading">重新同步</button>
+        </details>
+      </template>
+
+      <template x-if="wb.section === 'queue'">
+        <div class="wb-layout">
+          <div class="wb-queues">
+            <template x-for="group in wbQueueGroups" :key="group.key">
+              <section class="wb-queue" :class="'wb-queue-' + group.key">
+                <h3><span x-text="group.label"></span><span class="wb-count num" x-text="group.total"></span></h3>
+                <p class="wb-muted wb-queue-empty" x-show="!group.entries.length && !wb.loading" x-text="group.empty"></p>
+                <template x-for="entry in group.entries" :key="entry.key">
+                  <button type="button" class="wb-row" :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
+                          :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
+                    <span class="wb-row-head"><span class="wb-ref" x-text="entry.label"></span><span class="wb-row-title" x-text="entry.title"></span></span>
+                    <span class="wb-row-meta">
+                      <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span>
+                      <span x-show="entry.followed">已关注</span>
+                    </span>
+                    <span class="wb-row-reason" x-show="entry.actions.length || entry.waits.length" x-text="entry.actions[0] || entry.waits[0]"></span>
+                  </button>
+                </template>
+                <button class="wb-queue-more" type="button" x-show="group.total > group.limit"
+                        :aria-expanded="group.expanded" @click="toggleWorkbenchQueue(group.key)"
+                        x-text="group.expanded ? '收起' : '查看其余 ' + (group.total - group.limit) + ' 项'"></button>
+              </section>
+            </template>
+          </div>
+          <aside class="wb-detail" x-ref="wbDetail" aria-label="事项详情">
+            <p class="wb-empty wb-muted" x-show="!wbActiveEntry" x-text="wb.loading ? '正在同步事项…' : '从队列或全局查找中打开事项'"></p>
+            <template x-for="entry in (wbActiveEntry ? [wbActiveEntry] : [])" :key="entry.key">
+              <div>
+                <header class="wb-detail-head">
+                  <span class="wb-ref" x-text="entry.label"></span>
+                  <h3 x-text="entry.title"></h3>
+                  <p class="wb-muted" x-text="[entry.project, entry.version, entry.issue?.assignee].filter(Boolean).join(' · ')"></p>
+                  <div class="wb-actions">
+                    <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+                    <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)" @click="toggleWorkbenchFollow(entry.ref)"
+                            x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
+                    <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制给 Codex</button>
+                  </div>
+                </header>
+                <div class="wb-evidence">
+                  <p x-show="entry.issue"><b>Redmine</b> <span x-text="entry.issue?.status"></span></p>
+                  <template x-for="reason in entry.actions" :key="'a' + reason"><p class="wb-action-reason" x-text="reason"></p></template>
+                  <template x-for="reason in entry.waits" :key="'w' + reason"><p class="wb-wait-reason" x-text="reason"></p></template>
+                </div>
+                <section class="wb-detail-section" x-show="entry.mrs.length">
+                  <h4>Merge Request</h4>
+                  <template x-for="mr in entry.mrs" :key="workbenchMrKey(mr)">
+                    <div class="wb-related">
+                      <a class="wb-link" :href="mr.web_url" target="_blank" rel="noreferrer"
+                         x-text="'!' + mr.iid + ' ' + mr.title"></a>
+                      <p class="wb-muted" x-text="mrLabel(mr) + (mr.pipeline ? ' · CI ' + mr.pipeline.status : ' · CI 未核实')"></p>
+                      <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
+                      <div class="wb-actions">
+                        <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
+                        <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
+                        <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
+                                :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
+                      </div>
+                      <p class="wb-muted" x-show="wb.discussionErrors[workbenchMrKey(mr)]" x-text="wb.discussionErrors[workbenchMrKey(mr)]"></p>
+                      <p class="wb-muted" x-show="wb.discussions[workbenchMrKey(mr)]?.length === 0">没有未解决讨论</p>
+                      <template x-for="discussion in (wb.discussions[workbenchMrKey(mr)] || [])" :key="discussion.id">
+                        <a class="wb-discussion" :href="mr.web_url + '#note_' + discussion.id" target="_blank" rel="noreferrer">
+                          <b x-text="wbDiscussionLabel(discussion.state)"></b><span x-text="discussion.excerpt"></span>
+                        </a>
+                      </template>
+                    </div>
+                  </template>
+                </section>
+                <section class="wb-detail-section">
+                  <h4>测试与依赖</h4>
+                  <p x-show="entry.qa"><a class="wb-link" :href="entry.qa?.url" target="_blank" rel="noreferrer"
+                     x-text="'测试 #' + entry.qa?.id + ' ' + entry.qa?.subject"></a> <span x-text="entry.qa?.status"></span></p>
+                  <p x-show="entry.dependency"><a class="wb-link" :href="entry.dependency?.web_url" target="_blank" rel="noreferrer"
+                     x-text="'前置 !' + entry.dependency?.iid + ' ' + entry.dependency?.title"></a> <span x-text="entry.dependency?.state"></span></p>
+                  <template x-for="relation in (entry.issue?.relations || [])" :key="relation.type + ':' + relation.id">
+                    <a class="wb-link wb-relation" :href="workbenchIssueUrl(relation.id)" target="_blank" rel="noreferrer"
+                       x-text="'#' + relation.id + ' · ' + relation.type"></a>
+                  </template>
+                  <form class="wb-inline wb-link-form" @submit.prevent="saveWorkbenchLink(entry)">
+                    <select x-model="wb.linkKind" aria-label="关联类型">
+                      <template x-for="option in wbLinkOptions" :key="option.key"><option :value="option.key" x-text="option.label"></option></template>
+                    </select>
+                    <input x-model="wb.linkInput" aria-label="关联事项编号或链接" placeholder="编号或链接" type="text">
+                    <button type="submit" class="filter-chip" :disabled="!wb.linkInput.trim() || wb.linkBusy">关联</button>
+                    <button type="button" class="filter-chip" x-show="wb.state.links[entry.key]?.[wb.linkKind]"
+                            @click="clearWorkbenchLink(entry, wb.linkKind)">解除关联</button>
+                  </form>
+                  <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
+                </section>
+                <section class="wb-detail-section">
+                  <h4>本机工作区</h4>
+                  <p class="wb-muted" x-show="!wbVisibleWorktrees.length"
+                     x-text="wb.config?.worktreesConfigured ? '未找到匹配分支的 worktree' : '通过 WORKBENCH_REPOS 配置 Git 仓库目录'"></p>
+                  <template x-for="tree in wbVisibleWorktrees" :key="tree.path">
+                    <div class="wb-tree">
+                      <code x-text="tree.branch"></code><span x-text="tree.path"></span>
+                      <button class="filter-chip" type="button" @click="copyWorkbenchText(tree.path)">复制路径</button>
+                    </div>
+                  </template>
+                </section>
+              </div>
+            </template>
+          </aside>
+        </div>
+      </template>
+
+      <template x-if="wb.section === 'brief'">
+        <section class="wb-brief">
+          <div class="wb-detail-head">
+            <h3>简报变化</h3>
+            <p class="wb-muted" x-text="wbBaseline ? '对比 ' + new Date(wbBaseline.at).toLocaleString('zh-CN') + ' 的快照' : '为当前范围保存一次快照，就能比较后续变化。'"></p>
+            <div class="wb-actions">
+              <button class="filter-chip" type="button" @click="saveWorkbenchSnapshot()" :disabled="!wbSnapshotReady"
+                      x-text="wbBaseline ? '用当前结果更新基线' : '保存当前快照'"></button>
+              <button class="filter-chip" type="button" x-show="wbBaseline" @click="copyWorkbenchBrief()"
+                      :disabled="!wbSnapshotReady || !wbSnapshotChanges.length">复制 Markdown 简报</button>
+            </div>
+            <p class="wb-muted" x-show="!wbSnapshotReady">数据核对完成后可保存和复制简报。</p>
+          </div>
+          <p class="wb-empty wb-muted" x-show="wbBaseline && !wbSnapshotChanges.length">当前范围没有变化</p>
+          <template x-for="change in wbSnapshotChanges" :key="change.key">
+            <div class="wb-change">
+              <a class="wb-link" :href="change.row.url" target="_blank" rel="noreferrer"
+                 x-text="change.row.label + ' ' + change.row.title"></a>
+              <p x-show="change.before" x-text="'原状态：' + change.before?.state"></p>
+              <p x-text="change.after ? (change.before ? '当前：' : '新增：') + change.after.state : '已离开当前范围'"></p>
+            </div>
+          </template>
+        </section>
+      </template>
+    </main>
+  </template>
 
   <!-- ══ 统计条（仅看板）══ -->
   <template x-if="tab==='board' && overview">
@@ -696,28 +930,27 @@
         <div class="label" x-text="statusScope==='open' ? '进行中' : (statusScope==='closed' ? '已关闭' : '总计')"></div>
       </div>
       <div class="stat-group">
-        <template x-for="(count, st) in overview.statusCount" :key="st">
-          <div class="stat-chip" :class="'st-' + st.replace(/\s+/g,'-')" :title="st">
+        <template x-for="(count, st) in board.statusCounts" :key="st">
+          <button type="button" class="stat-chip" :class="'st-' + st.replace(/\s+/g,'-')"
+                  :aria-pressed="filterStatus === st" @click="toggleBoardFilter('filterStatus', st)">
             <span class="stat-dot"></span>
             <span class="num" x-text="count"></span>
             <span x-text="st"></span>
-          </div>
+          </button>
         </template>
       </div>
-      <div class="stat-side" x-show="mrStats" x-cloak>
-        <span class="mr-stat" x-show="mrStats && (mrStats.opened || mrStats.draft)">
-          <svg class="ic"><use href="#i-mr"/></svg>
-          <span x-show="mrStats && mrStats.opened">待合并 <b x-text="mrStats?.opened ?? 0"></b></span>
-          <span x-show="mrStats && mrStats.draft">草稿 <b x-text="mrStats?.draft ?? 0"></b></span>
-        </span>
-        <span class="mr-stat bad" x-show="mrStats && mrStats.conflicts">
-          <svg class="ic" style="color:var(--bad)"><use href="#i-warn"/></svg>
-          冲突 <b x-text="mrStats?.conflicts ?? 0"></b>
-        </span>
-        <span class="mr-stat" x-show="mrStats && mrStats.discussions">
-          <svg class="ic" style="color:var(--pri-high)"><use href="#i-chat"/></svg>
-          未解决讨论 <b x-text="mrStats?.discussions ?? 0"></b>
-        </span>
+      <div class="stat-side">
+        <div class="stat-group" aria-label="待处理工单">
+          <template x-for="shortcut in attentionShortcuts" :key="shortcut.key">
+            <button type="button" class="stat-chip" :aria-pressed="filterAttention === shortcut.key"
+                    x-show="shortcut.needsMr ? (mrStatus?.available || filterAttention === shortcut.key) : statusScope !== 'closed'"
+                    @click="toggleBoardFilter('filterAttention', shortcut.key)">
+              <svg class="ic" aria-hidden="true"><use :href="shortcut.icon"/></svg>
+              <span x-text="shortcut.label"></span>
+              <b class="num" x-text="board.attentionCounts[shortcut.key] || 0"></b>
+            </button>
+          </template>
+        </div>
         <span class="sync-note" x-text="syncLabel"></span>
       </div>
     </div>
@@ -732,33 +965,65 @@
     </div>
   </template>
 
-  <!-- ══ 工具栏（仅看板）══ -->
-  <template x-if="tab==='board' && overview">
+  <!-- ══ 工具栏 ══ -->
+  <template x-if="tab==='board' ? overview : recent">
     <div class="toolbar">
       <div class="search-box">
         <svg class="ic"><use href="#i-search"/></svg>
         <label class="sr-only" for="search-input">搜索编号或标题</label>
         <input id="search-input" x-ref="search" type="search" autocomplete="off"
-               placeholder="搜索编号或标题…（按 / 聚焦）" x-model="search" @keydown.escape="search=''">
-        <button class="clear-search" type="button" title="清除搜索" aria-label="清除搜索" x-show="search" x-cloak @click="search=''">×</button>
+               placeholder="搜索编号或标题…（按 / 聚焦）" x-model="search" @input="filteredCollapsed={}"
+               @keydown.escape="clearSearch()">
+        <button class="clear-search" type="button" title="清除搜索" aria-label="清除搜索" x-show="search" x-cloak @click="clearSearch()">×</button>
       </div>
-      <div class="filter-group">
+      <div class="select-wrap toolbar-select" x-show="tab==='board'">
+        <label for="project-select">项目</label>
+        <select id="project-select" aria-label="筛选项目" x-model="filterProject">
+          <option value="">所有项目</option>
+          <template x-for="project in board.projects" :key="project.key">
+            <option :value="project.key" x-text="project.name"></option>
+          </template>
+        </select>
+      </div>
+      <div class="select-wrap toolbar-select" x-show="tab==='board'">
+        <label for="sort-select">排序</label>
+        <select id="sort-select" aria-label="工单排序" x-model="sortBy" @change="onSortChange($event.target.value)">
+          <option value="recent">最近更新</option>
+          <option value="due">截止日优先</option>
+          <option value="priority">优先级从高到低</option>
+        </select>
+      </div>
+      <div class="filter-group" x-show="tab==='board'">
         <span class="filter-label">类型</span>
         <div class="filter-chips">
-          <template x-for="tr in Object.keys(overview.trackerCount)" :key="tr">
-            <button class="filter-chip" type="button" :class="filterTracker===tr ? 'active' : ''" @click="toggleTracker(tr)" x-text="tr"></button>
+          <template x-for="tr in Object.keys(overview?.trackerCount || {})" :key="tr">
+            <button class="filter-chip" type="button" :class="filterTracker===tr ? 'active' : ''"
+                    :aria-pressed="filterTracker===tr" @click="toggleTracker(tr)" x-text="tr"></button>
           </template>
-          <button class="filter-chip" type="button" :class="filterTracker==='*' ? 'active' : ''" @click="filterTracker='*'">全部</button>
+          <button class="filter-chip" type="button" :class="filterTracker==='*' ? 'active' : ''"
+                  :aria-pressed="filterTracker==='*'" @click="filterTracker='*'">全部</button>
         </div>
       </div>
-      <div class="toolbar-meta">
-        <b class="num" x-text="totalFiltered"></b> / <span x-text="overview.total"></span> 项可见
-        <span x-show="mrLinkedCount" x-cloak>· <b x-text="mrLinkedCount"></b> 项挂 MR</span>
+      <div class="toolbar-meta" x-show="tab==='board'" aria-live="polite">
+        <b class="num" x-text="board.total"></b> / <span x-text="overview?.total ?? 0"></span> 项可见
+        <span x-show="board.linked" x-cloak>· <b x-text="board.linked"></b> 项挂 MR</span>
+      </div>
+      <div class="wb-filter-selection" x-show="search || (tab === 'board' && (filterProject || filterTracker !== '*' || filterStatus || filterAttention))">
+        <button class="filter-chip" type="button" x-show="search" @click="clearSearch()"
+                x-text="'搜索：' + search + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'board' && filterProject" @click="filterProject = ''"
+                x-text="'项目：' + (board.projects.find(p => p.key === filterProject)?.name || '') + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'board' && filterTracker !== '*'" @click="filterTracker = '*'"
+                x-text="'类型：' + filterTracker + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'board' && filterStatus" @click="toggleBoardFilter('filterStatus', filterStatus)"
+                x-text="'状态：' + filterStatus + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'board' && filterAttention" @click="toggleBoardFilter('filterAttention', filterAttention)"
+                x-text="(attentionShortcuts.find(s => s.key === filterAttention)?.label || '') + ' ×'"></button>
       </div>
     </div>
   </template>
 
-  <div class="main">
+  <div class="main" x-show="tab !== 'workbench'">
     <!-- ══ 错误 ══ -->
     <template x-if="error">
       <div class="err-box" role="alert">
@@ -790,33 +1055,36 @@
 
         <!-- 版本区块 -->
         <template x-if="overview">
-          <template x-for="(statuses, versionName) in filteredGrouped" :key="versionName">
+          <template x-for="group in board.groups" :key="group.key">
             <div class="version-block">
-              <button class="version-head" :class="collapsed[versionName] ? 'collapsed' : ''" type="button"
-                      :aria-expanded="!collapsed[versionName]" @click="toggleCollapse(versionName)">
-                <span class="chev" aria-hidden="true">▼</span>
-                <h2 class="v-name" x-text="versionName" :title="versionName"></h2>
-                <span class="v-count"><b class="num" x-text="versionItemCount(statuses)"></b> 项</span>
-              </button>
-              <div class="version-body" x-show="!collapsed[versionName]" x-collapse>
-                <template x-if="!collapsed[versionName]">
+              <h2>
+                <button class="version-head" :class="isVersionCollapsed(group) ? 'collapsed' : ''" type="button"
+                        :aria-expanded="!isVersionCollapsed(group)" @click="toggleCollapse(group)">
+                  <span class="chev" aria-hidden="true">▼</span>
+                  <span class="v-name" x-text="group.name" :title="group.name"></span>
+                  <span class="project-label" x-show="group.project" x-text="group.project" :title="group.project"></span>
+                  <span class="v-count"><b class="num" x-text="group.count"></b> 项</span>
+                </button>
+              </h2>
+              <div class="version-body" x-show="!isVersionCollapsed(group)" x-collapse>
+                <template x-if="!isVersionCollapsed(group)">
                   <div class="status-cols">
-                    <template x-for="(issues, statusName) in statuses" :key="statusName">
-                      <div class="status-col" :class="['st-' + statusName.replace(/\s+/g,'-'), isColumnOpen(versionName, statusName, issues) ? '' : 'is-collapsed']">
+                    <template x-for="(issues, statusName) in group.statuses" :key="statusName">
+                      <div class="status-col" :class="['st-' + statusName.replace(/\s+/g,'-'), isColumnCollapsed(group, statusName) ? 'is-collapsed' : '']">
                         <button class="status-col-head" type="button"
-                                :aria-expanded="isColumnOpen(versionName, statusName, issues)"
-                                @click="toggleColumn(versionName, statusName)">
+                                :aria-expanded="!isColumnCollapsed(group, statusName)"
+                                @click="toggleColumn(group, statusName)">
                           <span class="badge"><span class="badge-dot" aria-hidden="true"></span><span class="num" x-text="issues.length"></span></span>
                           <span class="col-name" x-text="statusName"></span>
                           <span class="column-chevron" aria-hidden="true">⌄</span>
                         </button>
-                        <div class="status-col-body" x-show="isColumnOpen(versionName, statusName, issues)" x-collapse>
-                          <template x-if="isColumnOpen(versionName, statusName, issues)">
+                        <div class="status-col-body" x-show="!isColumnCollapsed(group, statusName)" x-collapse>
+                          <template x-if="!isColumnCollapsed(group, statusName)">
                             <div>
                               <template x-for="issue in issues" :key="issue.id">
                                 <div class="issue-card" :class="'st-' + issue.status.replace(/\s+/g,'-')"
                                      role="link" tabindex="0" :title="'打开 Redmine #' + issue.id"
-                                     @click="openUrl(issue.url)" @keydown.enter.prevent="openUrl(issue.url)">
+                                     @click="openUrl(issue.url)" @keydown.enter.self.prevent="openUrl(issue.url)">
                                   <div class="issue-top">
                                     <span class="tracker-tag" :class="trackerClass(issue.tracker)">
                                       <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
@@ -826,11 +1094,12 @@
                                     <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer" @click.stop x-text="'#' + issue.id"></a>
                                   </div>
                                   <div class="issue-subject" x-text="issue.subject"></div>
+                                  <span class="project-label issue-project" x-show="issue.project" :title="issue.project" x-text="issue.project"></span>
                                   <div class="issue-meta">
                                     <template x-if="issue.due_date">
-                                      <span class="due" :class="dueClass(issue.due_date)">
+                                      <span class="due" :class="dueClass(issue)" :title="'截止日 ' + issue.due_date">
                                         <svg class="ic"><use href="#i-cal"/></svg>
-                                        <span class="num" x-text="formatDate(issue.due_date)"></span>
+                                        <span class="num" x-text="formatDueDate(issue)"></span>
                                       </span>
                                     </template>
                                     <span>更新 <span x-text="formatDate(issue.updated_on)"></span></span>
@@ -874,7 +1143,7 @@
         </template>
 
         <!-- 空状态 -->
-        <template x-if="overview && totalFiltered===0">
+        <template x-if="overview && board.total===0">
           <div class="state-msg">
             <svg class="ic"><use href="#i-inbox"/></svg>
             <template x-if="overview.total===0">
@@ -886,7 +1155,7 @@
             <template x-if="overview.total>0">
               <div>
                 <span class="state-title">没有匹配的任务</span>
-                <span class="state-detail">清除搜索或切换类型筛选</span>
+                <button class="filter-chip" type="button" @click="clearBoardFilters()">清除筛选</button>
               </div>
             </template>
           </div>
@@ -908,34 +1177,43 @@
           <div class="tl-block">
             <div class="tl-head">
               <h2>近 <span class="num" x-text="recent.days"></span> 天更新</h2>
-              <span class="count"><span class="num" x-text="recent.total"></span> 项</span>
+              <span class="count" aria-live="polite">
+                <span class="num" x-text="recentFiltered.length"></span><span x-show="search.trim()"> / <span class="num" x-text="recent.total"></span></span> 项
+              </span>
               <span class="sync-note" x-text="syncLabel"></span>
             </div>
-            <template x-for="issue in recent.issues" :key="issue.id">
-              <div class="tl-row" role="link" tabindex="0" :title="'打开 Redmine #' + issue.id"
-                   @click="openUrl(issue.url)" @keydown.enter.prevent="openUrl(issue.url)">
-                <span class="tl-date num" x-text="formatDateTime(issue.updated_on)"></span>
-                <span class="tracker-tag" :class="trackerClass(issue.tracker)">
-                  <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
-                  <span x-text="issue.tracker"></span>
-                </span>
-                <span class="tl-id num" x-text="'#' + issue.id"></span>
-                <span class="tl-subject" x-text="issue.subject"></span>
-                <span class="tl-mrs" x-show="mrsFor(issue).length" x-cloak>
-                  <template x-for="mr in recentMrs(issue)" :key="mr.project_id + '!' + mr.iid">
-                    <button class="mr-mini num" type="button" :class="mrMiniClass(mr)" :title="mrTitle(mr)"
-                            @click.stop="openUrl(mr.web_url)" x-text="'!' + mr.iid"></button>
-                  </template>
-                  <span class="mr-mini" x-show="mrsFor(issue).length > 3" :title="'还有 ' + (mrsFor(issue).length - 3) + ' 个 MR'" x-text="'+' + (mrsFor(issue).length - 3)"></span>
-                </span>
-                <span class="tl-status" :class="'st-' + issue.status.replace(/\s+/g,'-')" x-text="issue.status"></span>
-              </div>
+            <template x-for="day in recentGroups" :key="day.key">
+              <section class="tl-day-group">
+                <h3 class="tl-day" x-text="day.label"></h3>
+                <template x-for="issue in day.issues" :key="issue.id">
+                  <div class="tl-row" role="link" tabindex="0" :title="'打开 Redmine #' + issue.id"
+                       @click="openUrl(issue.url)" @keydown.enter.self.prevent="openUrl(issue.url)">
+                    <span class="tl-date num" x-text="formatSyncTime(issue.updated_on, '—')"></span>
+                    <span class="tracker-tag" :class="trackerClass(issue.tracker)">
+                      <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
+                      <span x-text="issue.tracker"></span>
+                    </span>
+                    <span class="tl-id num" x-text="'#' + issue.id"></span>
+                    <span class="project-label tl-project" x-show="issue.project" :title="issue.project" x-text="issue.project"></span>
+                    <span class="tl-subject" x-text="issue.subject"></span>
+                    <span class="tl-mrs" x-show="mrsFor(issue).length" x-cloak>
+                      <template x-for="mr in recentMrs(issue)" :key="mr.project_id + '!' + mr.iid">
+                        <button class="mr-mini num" type="button" :class="mrMiniClass(mr)" :title="mrTitle(mr)"
+                                @click.stop="openUrl(mr.web_url)" x-text="'!' + mr.iid"></button>
+                      </template>
+                      <span class="mr-mini" x-show="mrsFor(issue).length > 3" :title="'还有 ' + (mrsFor(issue).length - 3) + ' 个 MR'" x-text="'+' + (mrsFor(issue).length - 3)"></span>
+                    </span>
+                    <span class="tl-status" :class="'st-' + issue.status.replace(/\s+/g,'-')" x-text="issue.status"></span>
+                  </div>
+                </template>
+              </section>
             </template>
-            <template x-if="recent.total===0">
+            <template x-if="recentFiltered.length===0">
               <div class="state-msg">
                 <svg class="ic"><use href="#i-inbox"/></svg>
-                <span class="state-title">该时间段内没有更新</span>
-                <span class="state-detail">调整右上角的时间范围后再试</span>
+                <span class="state-title" x-text="recent.total ? '没有匹配的任务' : '该时间段内没有更新'"></span>
+                <button class="filter-chip" type="button" x-show="recent.total" @click="clearSearch()">清除搜索</button>
+                <span class="state-detail" x-show="!recent.total">调整右上角的时间范围后再试</span>
               </div>
             </template>
           </div>
@@ -959,7 +1237,7 @@
             <button class="modal-close" type="button" aria-label="关闭" @click="closeCiModal()">×</button>
           </div>
 
-          <div class="modal-meta" x-show="ciModal.st && ciModal.st.kind !== 'none'">
+          <div class="modal-meta" x-show="ciModal.st?.id">
             <template x-if="ciModal.st && ciModal.st.duration">
               <div class="mm"><span class="mm-k">用时</span><span class="mm-v num" x-text="formatDuration(ciModal.st.duration)"></span></div>
             </template>
@@ -975,34 +1253,53 @@
           </div>
 
           <div class="modal-jobs">
-            <template x-if="ciModal.st && ciModal.st.kind === 'none'">
+            <template x-if="ciModal.loadingPipeline">
+              <div class="jobs-empty"><svg class="ic spin"><use href="#i-clockrun"/></svg>查询流水线…</div>
+            </template>
+            <template x-if="!ciModal.loadingPipeline && ciModal.st?.kind === 'error'">
+              <div class="jobs-empty">流水线查询失败：<span x-text="ciModal.st.status"></span></div>
+            </template>
+            <template x-if="!ciModal.loadingPipeline && ciModal.st?.kind === 'none'">
               <div class="jobs-empty">该 MR 没有流水线</div>
             </template>
-            <template x-if="ciModal.st && ciModal.st.kind !== 'none' && ciModal.loadingJobs">
+            <template x-if="ciModal.loadingJobs">
               <div class="jobs-empty"><svg class="ic spin"><use href="#i-clockrun"/></svg>加载 job 列表…</div>
             </template>
-            <template x-if="ciModal.st && ciModal.st.kind !== 'none' && !ciModal.loadingJobs && ciModal.jobsError">
+            <template x-if="ciModal.jobsError">
               <div class="jobs-empty">job 列表加载失败：<span x-text="ciModal.jobsError"></span></div>
             </template>
-            <template x-if="ciModal.st && ciModal.st.kind !== 'none' && !ciModal.loadingJobs && !ciModal.jobsError && ciModal.jobs.length">
-              <template x-for="job in ciModal.jobs" :key="job.id">
+            <template x-if="!ciModal.loadingPipeline && !ciModal.loadingJobs && !ciModal.jobsError && ciModal.jobs.length">
+              <div class="job-summary" aria-live="polite">
+                <span class="job-failed-count">失败 <b class="num" x-text="jobCounts.failed"></b></span>
+                <span class="job-running-count">运行中 <b class="num" x-text="jobCounts.running"></b></span>
+                <button class="filter-chip" type="button" :class="{ active: ciModal.failedOnly }" :aria-pressed="ciModal.failedOnly"
+                        @click="ciModal.failedOnly = !ciModal.failedOnly">仅看失败</button>
+              </div>
+            </template>
+            <template x-if="!ciModal.loadingPipeline && !ciModal.loadingJobs && !ciModal.jobsError">
+              <template x-for="job in visibleJobs" :key="job.id">
                 <a class="job-row" :class="jobStatusClass(job.status)" :href="job.web_url" target="_blank" rel="noreferrer"
-                   :title="job.name + (job.failure_reason ? ' · ' + job.failure_reason : '') + ' · 点击打开 job'">
-                  <svg class="ic ic-s" :class="job.status === 'running' && 'spin'"><use :href="jobIcon(job.status)"/></svg>
+                   :title="job.name">
+                  <svg class="ic ic-s" :class="job.status === 'running' && 'spin'" aria-hidden="true"><use :href="jobIcon(job.status)"/></svg>
+                  <span class="sr-only" x-text="jobStatusLabel(job.status)"></span>
                   <span class="job-stage mono" x-text="job.stage"></span>
-                  <span class="job-name" x-text="job.name"></span>
-                  <span class="job-dur num" x-text="job.duration ? formatDuration(job.duration) : ''"></span>
+                  <span class="job-details">
+                    <span class="job-name" x-text="job.name"></span>
+                    <span class="job-reason" x-show="job.status === 'failed' && job.failure_reason"
+                          x-text="jobFailureLabel(job.failure_reason)"></span>
+                  </span>
+                  <span class="job-dur num" x-text="job.duration != null ? formatDuration(job.duration) : ''"></span>
                 </a>
               </template>
             </template>
-            <template x-if="ciModal.st && ciModal.st.kind !== 'none' && !ciModal.loadingJobs && !ciModal.jobsError && !ciModal.jobs.length">
-              <div class="jobs-empty">没有 job</div>
+            <template x-if="!ciModal.loadingPipeline && !ciModal.loadingJobs && !ciModal.jobsError && ciModal.st?.id && !visibleJobs.length">
+              <div class="jobs-empty" x-text="ciModal.failedOnly && ciModal.jobs.length ? '没有失败的 job' : '没有 job'"></div>
             </template>
           </div>
 
           <div class="modal-foot">
-            <button class="mm-btn" type="button" @click="refreshCi()" :disabled="ciModal.st && ciModal.st.loading">
-              <svg class="ic ic-s" :class="ciModal.st && ciModal.st.loading && 'spin'"><use href="#i-refresh"/></svg> 重新查询
+            <button class="mm-btn" type="button" @click="loadCiModal(true)" :disabled="ciModal.loadingPipeline || ciModal.loadingJobs">
+              <svg class="ic ic-s" :class="(ciModal.loadingPipeline || ciModal.loadingJobs) && 'spin'"><use href="#i-refresh"/></svg> 重新查询
             </button>
             <a class="mm-btn primary" x-show="ciModal.st && ciModal.st.webUrl" :href="ciModal.st.webUrl" target="_blank" rel="noreferrer">打开流水线 ↗</a>
           </div>
@@ -1017,18 +1314,71 @@
     <span class="dot-sep">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b0910.3</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.4</span>
   </footer>
 </div>
 
+<div class="wb-overlay" x-show="wb.searchOpen" x-cloak @click.self="closeWorkbenchSearch()">
+  <section class="wb-palette" role="dialog" aria-modal="true" aria-label="全局查找"
+           @keydown.escape.stop.prevent="closeWorkbenchSearch()" @keydown.tab="trapWorkbenchFocus($event)">
+    <div class="wb-palette-input">
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="wb-search-results"
+             :aria-activedescendant="wbSearchMatches.length ? 'wb-result-' + wb.searchIndex : null"
+             x-ref="wbSearchInput" x-model="wb.query" @input="clearWorkbenchLookup()" autocomplete="off"
+             aria-label="查找工单或 MR" placeholder="编号、标题、分支或链接"
+             @keydown.down.prevent="shiftWorkbenchSearch(1)" @keydown.up.prevent="shiftWorkbenchSearch(-1)"
+             @keydown.enter="if (!$event.isComposing) { $event.preventDefault(); submitWorkbenchSearch() }">
+      <button class="filter-chip" type="button" @click="closeWorkbenchSearch()">关闭</button>
+    </div>
+    <div class="wb-results" id="wb-search-results" role="listbox" aria-label="查找结果">
+      <template x-for="(result, index) in wbSearchMatches" :key="result.key">
+        <button class="wb-result" type="button" role="option" :id="'wb-result-' + index"
+                :aria-selected="index === wb.searchIndex" @mouseenter="wb.searchIndex = index" @click="openWorkbenchResult(result)">
+          <span class="wb-ref" x-text="result.label"></span><span class="wb-result-copy">
+            <span x-text="result.title"></span>
+            <span class="wb-muted" x-text="[result.project, result.item.version, result.item.source_branch || result.item.branch].filter(Boolean).join(' · ')"></span>
+          </span>
+        </button>
+      </template>
+    </div>
+    <div class="wb-palette-footer">
+      <p class="wb-muted" x-show="wb.searchBusy" role="status">正在查找…</p>
+      <p class="wb-action-reason" x-show="wb.searchError" x-text="wb.searchError" role="alert"></p>
+      <p class="wb-muted" x-show="!wb.searchBusy && !wb.searchError && wb.query.trim() && !wbSearchMatches.length">
+        当前数据没有匹配项。可尝试输入工单编号、完整链接或项目路径!编号。
+      </p>
+      <button class="filter-chip" type="button" x-show="wbCanLookup" :disabled="wb.searchBusy" @click="lookupWorkbenchSearch()">查询源系统</button>
+    </div>
+  </section>
+</div>
+<div class="wb-overlay" x-show="wb.copyFallback" x-cloak @click.self="wb.copyFallback = ''">
+  <section class="wb-palette wb-copy" role="dialog" aria-modal="true" aria-label="复制内容"
+           @keydown.escape.stop.prevent="wb.copyFallback = ''" @keydown.tab="trapWorkbenchFocus($event)">
+    <p>请选中文本并复制</p>
+    <textarea rows="9" readonly :value="wb.copyFallback" x-ref="wbCopyText" aria-label="待复制的内容"></textarea>
+    <button class="filter-chip" type="button" @click="wb.copyFallback = ''">关闭</button>
+  </section>
+</div>
+<output class="wb-toast" x-show="wb.notice" x-cloak x-text="wb.notice"></output>
+
 <script>
+function calendarDay(date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+}
+
 function dashboard() {
-  return {
+  const pipelineRequests = new Map();
+  const hasWorkbench = ['127.0.0.1', '[::1]', 'localhost'].includes(location.hostname);
+  const dashboardState = {
     // ── 数据 ──
-    tab: 'board',
-    loading: false,
-    syncing: false,
-    error: '',
+    hasWorkbench,
+    tab: hasWorkbench ? 'workbench' : 'board',
+    viewRequests: {
+      board: { id: 0, loading: false, syncing: false, error: '' },
+      recent: { id: 0, loading: false, syncing: false, error: '' },
+    },
+    mrRequestId: 0,
     user: null,
     overview: null,
     recent: null,
@@ -1036,93 +1386,136 @@ function dashboard() {
     mrStatus: null,   // { available, error, count, fetchedAt }
     pipelines: {},    // 'pid!iid' -> { loading, kind, status, id, ref, sha, duration, finishedAt, webUrl }
     mrExpanded: {},   // issue.id -> 是否展开全部 MR
-    ciModal: null,    // { mr, st, jobs, loadingJobs, jobsError }
+    ciModal: null,
     _mrIndex: null,
+    board: { groups: [], projects: [], statusCounts: {}, attentionCounts: {}, total: 0, linked: 0 },
+    attentionShortcuts: [
+      { key: 'overdue', label: '已逾期', icon: '#i-warn' },
+      { key: 'due', label: '7 天内到期', icon: '#i-cal' },
+      { key: 'merge', label: '待合并', icon: '#i-mr', needsMr: true },
+      { key: 'draft', label: '草稿 MR', icon: '#i-mr', needsMr: true },
+      { key: 'conflict', label: 'MR 冲突', icon: '#i-warn', needsMr: true },
+      { key: 'discussion', label: '未解决讨论', icon: '#i-chat', needsMr: true },
+    ],
 
     // ── 偏好（沿用旧 localStorage key，升级不丢折叠偏好）──
     statusScope: localStorage.getItem('rb_scope') || 'open',
     recentDays: localStorage.getItem('rb_days') || '7',
+    sortBy: localStorage.getItem('rb_sort') || 'recent',
     search: '',
     filterTracker: '*',
+    filterProject: '',
+    filterStatus: '',
+    filterAttention: '',
+    filteredCollapsed: {},
     collapsed: JSON.parse(localStorage.getItem('rb_collapsed') || '{}'),
     collapsedColumns: JSON.parse(localStorage.getItem('rb_collapsed_columns') || '{}'),
     defaultCollapsedStatuses: ['resolved', 'resolve', 'testable'],
 
+    get loading() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].loading; },
+    get syncing() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].syncing; },
+    get error() { return this.viewRequests[this.tab]?.error || ''; },
+
     async init() {
-      // user / MR 与看板主数据并行；MR 独立飞，不阻塞首屏（两段式渲染）
+      if (location.protocol === 'file:') return;
       this.api('/api/user').then((u) => { this.user = u; }).catch(() => {});
-      this.loadMrs();
-      await this.loadOverview();
+      this.refreshAll(false);
       // 自动同步：每 5 分钟，仅页面可见时
       setInterval(() => {
-        if (document.visibilityState === 'visible') this.refreshAll(true);
+        if (document.visibilityState === 'visible') this.refreshAll(false);
       }, 300000);
     },
 
     switchTab(t) {
       this.tab = t;
-      this.error = '';
-      if (t === 'recent' && !this.recent) this.loadRecent();
+      if (t === 'recent' && !this.recent && !this.syncing) this.loadRecent();
+      if (t === 'board' && !this.overview && !this.syncing) this.loadOverview();
+      if (t === 'workbench' && !this.wb.fetchedAt && !this.syncing) this.refreshWorkbench();
+    },
+
+    updateDashboardProjection() {
+      if (this.tab === 'board') this.board = this.buildBoard();
+      if (this.tab === 'workbench') this.updateWorkbenchProjection();
     },
 
     // ── 数据加载 ──
-    async loadOverview(force = false, silent = this.overview != null) {
-      if (!silent) this.loading = true;
-      this.error = '';
-      this.syncing = true;
-      try {
-        const q = 'status=' + encodeURIComponent(this.statusScope) + (force ? '&force=1' : '');
-        this.overview = await this.api('/api/overview?' + q);
-      } catch (e) {
-        this.error = '加载看板失败：' + e.message;
-      } finally {
-        this.loading = false;
-        this.syncing = false;
-      }
+    loadOverview(force = false) {
+      const query = new URLSearchParams({ status: this.statusScope });
+      if (this.sortBy === 'priority') query.set('sort', 'priority');
+      return this.loadView('board', 'overview', query, force);
     },
 
-    async loadRecent(force = false, silent = this.recent != null) {
-      if (!silent) this.loading = true;
-      this.error = '';
-      this.syncing = true;
+    loadRecent(force = false) {
+      return this.loadView('recent', 'recent', new URLSearchParams({ days: this.recentDays }), force);
+    },
+
+    async loadView(view, field, query, force) {
+      const request = this.viewRequests[view];
+      const id = ++request.id;
+      request.loading = !this[field];
+      request.syncing = true;
+      request.error = '';
+      if (force) query.set('force', '1');
       try {
-        const q = 'days=' + this.recentDays + (force ? '&force=1' : '');
-        this.recent = await this.api('/api/recent?' + q);
+        const data = await this.api('/api/' + field + '?' + query);
+        if (request.id !== id) return;
+        if (view === 'board') this.syncBoardFilters(data);
+        this[field] = data;
       } catch (e) {
-        this.error = '加载近期动态失败：' + e.message;
+        if (request.id === id) {
+          request.error = (view === 'board' ? '加载看板失败：' : '加载近期动态失败：') + e.message;
+        }
       } finally {
-        this.loading = false;
-        this.syncing = false;
+        if (request.id === id) {
+          request.loading = false;
+          request.syncing = false;
+        }
       }
     },
 
     async loadMrs(force = false) {
+      const id = ++this.mrRequestId;
       try {
         const data = await this.api('/api/mrs' + (force ? '?force=1' : ''));
+        if (this.mrRequestId !== id) return;
         this.mrStatus = data;
         this.mrs = data.mrs || [];
         this._mrIndex = null;
       } catch (e) {
-        this.mrStatus = { available: false, error: e.message, count: 0 };
+        if (this.mrRequestId === id) this.mrStatus = { available: false, error: e.message, count: 0 };
       }
     },
 
     refreshAll(force) {
+      if (this.syncing) return;
+      if (this.tab === 'workbench') return this.refreshWorkbench(force);
       this.loadMrs(force);
-      if (this.tab === 'recent') this.loadRecent(force, true);
-      else this.loadOverview(force, true);
+      if (this.tab === 'recent') this.loadRecent(force);
+      else this.loadOverview(force);
     },
 
-    onScopeChange() {
+    onScopeChange(scope) {
+      this.statusScope = scope;
       localStorage.setItem('rb_scope', this.statusScope);
       this.overview = null;
+      this.filteredCollapsed = {};
+      if (scope === 'closed' && ['due', 'overdue'].includes(this.filterAttention)) this.filterAttention = '';
       this.loadOverview();
     },
 
-    onDaysChange() {
+    onDaysChange(days) {
+      this.recentDays = days;
       localStorage.setItem('rb_days', this.recentDays);
       this.recent = null;
       this.loadRecent();
+    },
+
+    onSortChange(sort) {
+      this.sortBy = sort;
+      localStorage.setItem('rb_sort', sort);
+      if (!this.overview || sort === 'priority') {
+        return this.loadOverview();
+      }
     },
 
     async api(path) {
@@ -1133,71 +1526,194 @@ function dashboard() {
     },
 
     globalKeys(e) {
+      if (e.isComposing || this.ciModal || this.wb.searchOpen || this.wb.copyFallback) return;
+      if (this.hasWorkbench && e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        e.preventDefault();
+        this.openWorkbenchSearch();
+        return;
+      }
       if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (!this.$refs.search) return;
       e.preventDefault();
-      this.$refs.search && this.$refs.search.focus();
+      this.$refs.search.focus();
     },
 
-    // ── 筛选（计算属性）──
-    get filteredGrouped() {
-      if (!this.overview) return {};
-      const kw = this.search.trim().toLowerCase();
-      const result = {};
-      for (const [version, statuses] of Object.entries(this.overview.grouped)) {
-        const newStatuses = {};
+    // ── 搜索与筛选 ──
+    get searchQuery() { return this.search.trim().toLowerCase().replace(/^#(?=\d)/, ''); },
+    matchesSearch(issue, query) {
+      return !query || String(issue.subject || '').toLowerCase().includes(query) || String(issue.id).includes(query);
+    },
+    projectKey(issue) { return String(issue.project_id ?? issue.project ?? ''); },
+
+    syncBoardFilters(overview) {
+      if (!Object.prototype.hasOwnProperty.call(overview.trackerCount, this.filterTracker)) this.filterTracker = '*';
+      if (!Object.prototype.hasOwnProperty.call(overview.statusCount, this.filterStatus)) this.filterStatus = '';
+      if (this.filterProject && !Object.values(overview.grouped).some((statuses) =>
+        Object.values(statuses).some((issues) => issues.some((issue) => this.projectKey(issue) === this.filterProject))
+      )) this.filterProject = '';
+    },
+
+    issueAttention(issue, linkedMrs, today) {
+      const days = this.daysUntilDue(issue.due_date, today);
+      const openTask = this.isOpenTask(issue);
+      const openMrs = linkedMrs.filter((mr) => mr.state === 'opened');
+      return {
+        overdue: openTask && days < 0,
+        due: openTask && days >= 0 && days <= 7,
+        merge: openMrs.some((mr) => !mr.draft),
+        draft: openMrs.some((mr) => mr.draft),
+        conflict: openMrs.some((mr) => mr.has_conflicts),
+        discussion: openMrs.some((mr) => mr.has_unresolved_discussions),
+      };
+    },
+
+    buildBoard() {
+      const overview = this.overview;
+      const groups = new Map();
+      const projects = new Map();
+      const statusCounts = Object.create(null);
+      const attentionCounts = Object.create(null);
+      const today = calendarDay(new Date());
+      const query = this.searchQuery;
+      let total = 0;
+      let linked = 0;
+      for (const status of Object.keys(overview?.statusCount || {})) statusCounts[status] = 0;
+
+      for (const [version, statuses] of Object.entries(overview?.grouped || {})) {
         for (const [status, issues] of Object.entries(statuses)) {
-          const filtered = issues.filter((i) => {
-            const tk = this.filterTracker === '*' || i.tracker === this.filterTracker;
-            const sk = !kw || String(i.subject || '').toLowerCase().includes(kw) || String(i.id).includes(kw);
-            return tk && sk;
-          });
-          if (filtered.length) newStatuses[status] = filtered;
+          for (const issue of issues) {
+            const project = this.projectKey(issue);
+            if (project) projects.set(project, issue.project || project);
+            if (this.filterProject && this.filterProject !== project) continue;
+            if (this.filterTracker !== '*' && this.filterTracker !== issue.tracker) continue;
+            if (!this.matchesSearch(issue, query)) continue;
+
+            const mrs = this.mrsFor(issue);
+            const attention = this.issueAttention(issue, mrs, today);
+            const matchesStatus = !this.filterStatus || this.filterStatus === status;
+            const matchesAttention = !this.filterAttention || attention[this.filterAttention];
+            if (matchesAttention) statusCounts[status] = (statusCounts[status] || 0) + 1;
+            if (matchesStatus) {
+              for (const [key, matches] of Object.entries(attention)) {
+                if (matches) attentionCounts[key] = (attentionCounts[key] || 0) + 1;
+              }
+            }
+            if (!matchesStatus || !matchesAttention) continue;
+
+            const key = JSON.stringify([project, issue.version_id ?? issue.version ?? version]);
+            if (!groups.has(key)) {
+              groups.set(key, { key, name: version, project: issue.project, statuses: Object.create(null), count: 0 });
+            }
+            const group = groups.get(key);
+            if (!group.statuses[status]) group.statuses[status] = [];
+            group.statuses[status].push(issue);
+            group.count += 1;
+            total += 1;
+            if (mrs.length) linked += 1;
+          }
         }
-        if (Object.keys(newStatuses).length) result[version] = newStatuses;
       }
-      return result;
-    },
-    get totalFiltered() {
-      return Object.values(this.filteredGrouped).reduce((s, st) => s + Object.values(st).reduce((a, b) => a + b.length, 0), 0);
-    },
-    get mrLinkedCount() {
-      let n = 0;
-      for (const statuses of Object.values(this.filteredGrouped)) {
-        for (const issues of Object.values(statuses)) {
-          for (const i of issues) if (this.mrsFor(i).length) n += 1;
-        }
+
+      for (const group of groups.values()) {
+        for (const issues of Object.values(group.statuses)) this.sortIssues(issues);
       }
-      return n;
+      return {
+        groups: [...groups.values()],
+        projects: [...projects].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
+        statusCounts,
+        attentionCounts,
+        total,
+        linked,
+      };
     },
 
+    sortIssues(issues) {
+      const sort = this.sortBy;
+      if (sort === 'priority') return;
+      issues.sort((a, b) => {
+        const dueOrder = sort === 'due' ? (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31') : 0;
+        if (dueOrder) return dueOrder;
+        return Date.parse(b.updated_on) - Date.parse(a.updated_on) || b.id - a.id;
+      });
+    },
+
+    get recentFiltered() {
+      const query = this.searchQuery;
+      return (this.recent?.issues || []).filter((issue) => this.matchesSearch(issue, query));
+    },
+
+    get recentGroups() {
+      const now = new Date();
+      const today = calendarDay(now);
+      const groups = new Map();
+      for (const issue of this.recentFiltered) {
+        const date = new Date(issue.updated_on);
+        const day = calendarDay(date);
+        const key = Number.isFinite(day) ? day : 'unknown';
+        if (!groups.has(key)) {
+          const label = key === 'unknown' ? '日期未知' : this.activityDayLabel(date, today - day, now.getFullYear());
+          groups.set(key, { key, label, issues: [] });
+        }
+        groups.get(key).issues.push(issue);
+      }
+      return [...groups.values()];
+    },
+
+    activityDayLabel(date, daysAgo, currentYear) {
+      if (daysAgo === 0) return '今天';
+      if (daysAgo === 1) return '昨天';
+      const year = date.getFullYear() === currentYear ? '' : date.getFullYear() + '年';
+      return `${year}${date.getMonth() + 1}月${date.getDate()}日`;
+    },
+
+    clearSearch() { this.search = ''; this.filteredCollapsed = {}; },
+    clearBoardFilters() {
+      this.clearSearch();
+      this.filterProject = '';
+      this.filterTracker = '*';
+      this.filterStatus = '';
+      this.filterAttention = '';
+    },
+    toggleBoardFilter(field, value) {
+      this[field] = this[field] === value ? '' : value;
+      this.filteredCollapsed = {};
+    },
     toggleTracker(tr) { this.filterTracker = this.filterTracker === tr ? '*' : tr; },
-    toggleCollapse(v) {
-      this.collapsed[v] = !this.collapsed[v];
-      localStorage.setItem('rb_collapsed', JSON.stringify(this.collapsed));
+    get hasQuickFilter() { return Boolean(this.searchQuery || this.filterStatus || this.filterAttention); },
+    isVersionCollapsed(group) {
+      if (this.hasQuickFilter) return Boolean(this.filteredCollapsed[group.key]);
+      return this.collapsed[group.key] ?? this.collapsed[group.name] ?? false;
     },
-    columnKey(versionName, statusName) {
-      return `${versionName}::${String(statusName).trim().toLowerCase()}`;
+    toggleCollapse(group) {
+      const collapsed = !this.isVersionCollapsed(group);
+      if (this.hasQuickFilter) {
+        this.filteredCollapsed[group.key] = collapsed;
+      } else {
+        this.collapsed[group.key] = collapsed;
+        localStorage.setItem('rb_collapsed', JSON.stringify(this.collapsed));
+      }
     },
-    isColumnCollapsed(versionName, statusName) {
-      const key = this.columnKey(versionName, statusName);
-      // 直接属性读取（GET 陷阱）：hasOwnProperty 的依赖收集不会在新增 key 时触发重渲染
-      const saved = this.collapsedColumns[key];
-      if (saved !== undefined && saved !== null) return saved;
-      return this.defaultCollapsedStatuses.includes(String(statusName).trim().toLowerCase());
+    columnKey(groupKey, statusName) {
+      return `${groupKey}::${statusName.trim().toLowerCase()}`;
     },
-    isColumnOpen(versionName, statusName, issues) {
-      const hasSearchMatch = Boolean(this.search.trim()) && issues.length > 0;
-      return !this.isColumnCollapsed(versionName, statusName) || hasSearchMatch;
+    isColumnCollapsed(group, statusName) {
+      const key = this.columnKey(group.key, statusName);
+      if (this.hasQuickFilter) return Boolean(this.filteredCollapsed[key]);
+      const legacyKey = this.columnKey(group.name, statusName);
+      return this.collapsedColumns[key] ?? this.collapsedColumns[legacyKey]
+        ?? this.defaultCollapsedStatuses.includes(statusName.trim().toLowerCase());
     },
-    toggleColumn(versionName, statusName) {
-      const key = this.columnKey(versionName, statusName);
-      this.collapsedColumns[key] = !this.isColumnCollapsed(versionName, statusName);
-      localStorage.setItem('rb_collapsed_columns', JSON.stringify(this.collapsedColumns));
-    },
-    versionItemCount(statuses) {
-      return Object.values(statuses).reduce((a, b) => a + b.length, 0);
+    toggleColumn(group, statusName) {
+      const key = this.columnKey(group.key, statusName);
+      const collapsed = !this.isColumnCollapsed(group, statusName);
+      if (this.hasQuickFilter) {
+        this.filteredCollapsed[key] = collapsed;
+      } else {
+        this.collapsedColumns[key] = collapsed;
+        localStorage.setItem('rb_collapsed_columns', JSON.stringify(this.collapsedColumns));
+      }
     },
 
     // ── MR 关联（三级匹配：分支名精确 → 标题 Refs/Fix #N → 分支数字 token）──
@@ -1259,16 +1775,6 @@ function dashboard() {
     recentMrs(issue) {
       return this.mrsFor(issue).slice(0, 3);
     },
-    get mrStats() {
-      if (!this.mrs.length) return null;
-      const opened = this.mrs.filter((m) => m.state === 'opened');
-      return {
-        opened: opened.filter((m) => !m.draft).length,
-        draft: opened.filter((m) => m.draft).length,
-        conflicts: opened.filter((m) => m.has_conflicts).length,
-        discussions: opened.filter((m) => m.has_unresolved_discussions).length,
-      };
-    },
     mrChipClass(mr) {
       const stateMap = { opened: 'open', merged: 'merged', closed: 'closed', locked: 'locked' };
       return (
@@ -1302,45 +1808,44 @@ function dashboard() {
 
     // ── CI pipeline（点 CI 弹详情窗：pipeline 先展示，job 明细按需异步加载）──
     pipelineKey(mr) { return mr.project_id + '!' + mr.iid; },
-    onCiClick(mr) { this.openCiModal(mr); },
-    async openCiModal(mr) {
-      const key = this.pipelineKey(mr);
-      let st = this.pipelines[key];
-      if (!st || st.kind === 'unknown' || st.kind === 'error') {
-        await this.loadPipeline(mr, st && !st.loading);
-        st = this.pipelines[key];
-      }
-      this.ciModal = { mr, st, jobs: [], loadingJobs: Boolean(st && st.id), jobsError: '' };
-      this.fetchCiJobs();
+    onCiClick(mr) {
+      this.ciModal = { mr, st: null, jobs: [], loadingPipeline: false, loadingJobs: false, jobsError: '', failedOnly: false };
+      return this.loadCiModal();
     },
-    async fetchCiJobs(force = false) {
-      const m = this.ciModal;
-      if (!m || !m.st || !m.st.id || m.st.kind === 'none') return;
-      m.loadingJobs = true;
-      m.jobsError = '';
+    async loadCiModal(force = false) {
+      const modal = this.ciModal;
+      if (!modal || modal.loadingPipeline || modal.loadingJobs) return;
+      modal.loadingPipeline = true;
+      modal.jobs = [];
+      modal.jobsError = '';
+      const pipeline = await this.loadPipeline(modal.mr, force);
+      if (this.ciModal !== modal) return;
+      modal.st = pipeline;
+      modal.loadingPipeline = false;
+      if (!pipeline.id) return;
+
+      modal.loadingJobs = true;
       try {
-        const q = 'project_id=' + m.mr.project_id + '&pipeline_id=' + m.st.id + (force ? '&force=1' : '');
+        const q = 'project_id=' + modal.mr.project_id + '&pipeline_id=' + pipeline.id + (force ? '&force=1' : '');
         const d = await this.api('/api/mr-jobs?' + q);
-        m.jobs = d.jobs || [];
+        modal.jobs = d.jobs || [];
       } catch (e) {
-        m.jobsError = e.message;
+        modal.jobsError = e.message;
+      } finally {
+        modal.loadingJobs = false;
       }
-      m.loadingJobs = false;
-    },
-    async refreshCi() {
-      const m = this.ciModal;
-      if (!m) return;
-      await this.loadPipeline(m.mr, true);
-      m.st = this.pipelines[this.pipelineKey(m.mr)];
-      m.jobs = [];
-      this.fetchCiJobs(true);
     },
     closeCiModal() { this.ciModal = null; },
-    async loadPipeline(mr, force = false) {
+    loadPipeline(mr, force) {
       const key = this.pipelineKey(mr);
       const cur = this.pipelines[key];
-      if (cur && cur.loading) return;
-      if (cur && !force && cur.kind !== 'unknown') return;
+      if (pipelineRequests.has(key)) return pipelineRequests.get(key);
+      if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < 60000) return cur;
+      const request = this.fetchPipeline(mr, key, force).finally(() => pipelineRequests.delete(key));
+      pipelineRequests.set(key, request);
+      return request;
+    },
+    async fetchPipeline(mr, key, force) {
       this.pipelines[key] = { loading: true, kind: 'loading' };
       try {
         const q = 'project_id=' + mr.project_id + '&iid=' + mr.iid + (force ? '&force=1' : '');
@@ -1358,13 +1863,35 @@ function dashboard() {
           id: p.id || null,
           ref: p.ref || '',
           sha: p.sha || '',
-          duration: p.duration || null,
+          duration: p.duration ?? null,
           finishedAt: p.finished_at || null,
           webUrl: p.web_url || mr.web_url,
+          fetchedAt: Date.parse(p.fetchedAt) || Date.now(),
         };
       } catch (e) {
         this.pipelines[key] = { loading: false, kind: 'error', status: e.message };
       }
+      return this.pipelines[key];
+    },
+    get jobCounts() {
+      const counts = { failed: 0, running: 0 };
+      for (const job of this.ciModal?.jobs || []) {
+        if (job.status === 'failed') counts.failed += 1;
+        if (job.status === 'running') counts.running += 1;
+      }
+      return counts;
+    },
+    get visibleJobs() {
+      const jobs = this.ciModal?.jobs || [];
+      return this.ciModal?.failedOnly ? jobs.filter((job) => job.status === 'failed') : jobs;
+    },
+    jobStatusLabel(status) {
+      return ({ success: '通过', failed: '失败', running: '运行中', canceled: '已取消', skipped: '已跳过',
+        pending: '等待中', manual: '手动执行' })[status] || status;
+    },
+    jobFailureLabel(reason) {
+      return ({ script_failure: '脚本执行失败', runner_system_failure: 'Runner 系统故障',
+        stuck_or_timeout_failure: '任务卡住或超时', job_execution_timeout: '任务执行超时' })[reason] || reason;
     },
     ciClass(mr) {
       const st = this.pipelines[this.pipelineKey(mr)];
@@ -1410,23 +1937,37 @@ function dashboard() {
     },
     openUrl(url) { if (url) window.open(url, '_blank', 'noreferrer'); },
 
-    dueClass(dateStr) {
-      const d = new Date(dateStr);
-      const now = new Date();
-      now.setHours(0, 0, 0, 0);
-      const diff = (d - now) / 86400000;
-      if (diff < 0) return 'due-overdue';
-      if (diff <= 2) return 'due-soon';
+    daysUntilDue(date, today = calendarDay(new Date())) {
+      if (!date) return Infinity;
+      return Date.parse(date + 'T00:00:00Z') / 86400000 - today;
+    },
+    isOpenTask(issue) {
+      return this.statusScope !== 'closed' && (issue.is_closed === false || (issue.is_closed == null && this.statusScope === 'open'));
+    },
+    dueClass(issue) {
+      if (!this.isOpenTask(issue)) return '';
+      const days = this.daysUntilDue(issue.due_date);
+      if (days < 0) return 'due-overdue';
+      if (days <= 7) return 'due-soon';
       return '';
+    },
+    formatDueDate(issue) {
+      if (!this.isOpenTask(issue)) return issue.due_date;
+      const days = this.daysUntilDue(issue.due_date);
+      if (days < 0) return `已逾期 ${-days} 天`;
+      if (days === 0) return '今天到期';
+      if (days === 1) return '明天到期';
+      if (days <= 7) return `${days} 天后到期`;
+      return issue.due_date;
     },
     formatDate(s) {
       if (!s) return '';
       const d = new Date(s);
       const now = new Date();
-      const diff = (now - d) / 86400000;
-      if (d.getDate() === now.getDate()) return '今天';
-      if (diff < 2) return '昨天';
-      if (diff < 7) return Math.floor(diff) + ' 天前';
+      const diff = calendarDay(now) - calendarDay(d);
+      if (diff === 0) return '今天';
+      if (diff === 1) return '昨天';
+      if (diff > 1 && diff < 7) return diff + ' 天前';
       return `${d.getMonth() + 1}/${d.getDate()}`;
     },
     formatDateTime(s) {
@@ -1434,9 +1975,10 @@ function dashboard() {
       const d = new Date(s);
       return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     },
-    formatSyncTime(s) {
-      if (!s) return '等待';
+    formatSyncTime(s, fallback = '等待') {
+      if (!s) return fallback;
       const d = new Date(s);
+      if (!Number.isFinite(d.getTime())) return fallback;
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     },
     get syncLabel() {
@@ -1446,6 +1988,7 @@ function dashboard() {
       return '同步 ' + t1 + (t2 !== '—' ? ' · MR ' + t2 : '');
     },
   };
+  return Object.defineProperties(dashboardState, Object.getOwnPropertyDescriptors(workbench()));
 }
 </script>
 </body>

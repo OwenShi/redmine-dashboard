@@ -681,7 +681,7 @@
       <span class="brand-mark" aria-hidden="true">RB</span>
       <div class="brand-copy">
         <h1>Redmine 看板<span x-text="user ? '· ' + user.name : ''"></span></h1>
-        <div class="brand-subtitle">个人工作队列 · Issue + MR</div>
+        <div class="brand-subtitle" x-show="tab !== 'workbench'">个人工作队列 · Issue + MR</div>
       </div>
     </div>
 
@@ -746,25 +746,36 @@
         </div>
       </div>
 
+      <div class="wb-queue-nav" x-show="wb.section === 'queue'" role="group" aria-label="交付队列">
+        <template x-for="group in wbQueueGroups" :key="group.key">
+          <button class="wb-queue-stat" type="button" :data-queue="group.key"
+                  :aria-pressed="wb.queue === group.key" @click="showWorkbenchQueue(group.key)">
+            <span class="wb-queue-stat-label" x-text="group.label"></span>
+            <span class="wb-queue-stat-number num" x-text="group.total"></span>
+            <span class="wb-queue-stat-hint" x-show="group.blocked" x-text="group.blocked + ' 项阻塞'"></span>
+          </button>
+        </template>
+      </div>
+
       <div class="wb-controls">
-        <label class="select-wrap toolbar-select"><span>范围</span>
+        <label class="select-wrap toolbar-select">
           <select x-model="wb.scope" aria-label="工作台范围" @change="wbChangeFilters()">
             <option value="all">全部事项</option><option value="mine">Redmine 指派给我</option><option value="followed">我关注</option>
           </select>
         </label>
-        <label class="select-wrap toolbar-select"><span>项目</span>
+        <label class="select-wrap toolbar-select">
           <select x-model="wb.project" aria-label="工作台项目" @change="wbChangeFilters(true)">
             <option value="">全部项目</option>
             <template x-for="project in wbProjects" :key="project.key"><option :value="project.key" x-text="project.label"></option></template>
           </select>
         </label>
-        <label class="select-wrap toolbar-select"><span>版本</span>
+        <label class="select-wrap toolbar-select">
           <select x-model="wb.version" aria-label="工作台版本" @change="wbChangeFilters()">
             <option value="">全部版本</option>
             <template x-for="version in wbVersions" :key="version.key"><option :value="version.key" x-text="version.label"></option></template>
           </select>
         </label>
-        <label class="select-wrap toolbar-select" x-show="wb.state.views.length"><span>视图</span>
+        <label class="select-wrap toolbar-select" x-show="wb.state.views.length">
           <select :value="wb.viewId" aria-label="打开保存的视图" @change="useWorkbenchView($event.target.value)">
             <option value="" :selected="!wb.viewId">当前筛选</option>
             <template x-for="view in wb.state.views" :key="view.id">
@@ -772,10 +783,16 @@
             </template>
           </select>
         </label>
-        <form class="wb-inline wb-save-view" @submit.prevent="saveWorkbenchView()">
-          <input type="text" x-model="wb.viewName" maxlength="48" aria-label="视图名称" placeholder="视图名称">
-          <button class="filter-chip" type="submit" :disabled="!wb.viewName.trim()">保存视图</button>
-        </form>
+        <div class="wb-save-view">
+          <button class="filter-chip" type="button" x-show="!wb.saveViewOpen"
+                  @click="wb.saveViewOpen = true; $nextTick(() => $refs.wbViewName?.focus())">保存视图</button>
+          <form class="wb-inline" x-show="wb.saveViewOpen" @submit.prevent="saveWorkbenchView()">
+            <input type="text" x-ref="wbViewName" x-model="wb.viewName" maxlength="48" aria-label="视图名称" placeholder="视图名称"
+                   @keydown.escape="wb.saveViewOpen = false">
+            <button class="filter-chip" type="submit" :disabled="!wb.viewName.trim()">保存</button>
+            <button class="filter-chip" type="button" @click="wb.saveViewOpen = false">取消</button>
+          </form>
+        </div>
       </div>
 
       <template x-if="wb.error || wbFailedLookups.length || wb.worktreeErrors.length">
@@ -791,25 +808,39 @@
 
       <template x-if="wb.section === 'queue'">
         <div class="wb-layout">
-          <div class="wb-queues">
-            <template x-for="group in wbQueueGroups" :key="group.key">
-              <section class="wb-queue" :class="'wb-queue-' + group.key">
-                <h3><span x-text="group.label"></span><span class="wb-count num" x-text="group.total"></span></h3>
-                <p class="wb-muted wb-queue-empty" x-show="!group.entries.length && !wb.loading" x-text="group.empty"></p>
+          <div class="wb-queue-pane">
+            <template x-for="group in wbQueueGroups.filter(group => group.key === wb.queue)" :key="group.key">
+              <section class="wb-queue" :aria-label="group.label">
+                <div class="wb-tag-filter" x-show="wbFilterTags.length" role="group" aria-label="按标签筛选">
+                  <button class="wb-tag" type="button" :aria-pressed="!wb.tag" @click="filterWorkbenchTag('')">全部</button>
+                  <template x-for="tag in wbFilterTags" :key="tag.key">
+                    <button class="wb-tag" type="button" :data-tone="tag.tone" :aria-pressed="wb.tag === tag.key" @click="filterWorkbenchTag(tag.key)">
+                      <span x-text="tag.label"></span><span class="num" x-text="tag.count"></span>
+                    </button>
+                  </template>
+                </div>
+                <p class="wb-muted wb-queue-empty" x-show="!group.entries.length && !wb.loading"
+                   x-text="wb.tag ? '该标签下没有事项' : group.empty"></p>
                 <template x-for="entry in group.entries" :key="entry.key">
                   <button type="button" class="wb-row" :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
                           :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
-                    <span class="wb-row-head"><span class="wb-ref" x-text="entry.label"></span><span class="wb-row-title" x-text="entry.title"></span></span>
+                    <span class="wb-row-title" x-text="entry.title" :title="entry.title"></span>
                     <span class="wb-row-meta">
-                      <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span>
-                      <span x-show="entry.followed">已关注</span>
+                      <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
+                        <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
+                      <span class="wb-row-tags">
+                        <template x-for="tag in workbenchRowTags(entry)" :key="tag.key">
+                          <span class="wb-tag" :data-tone="tag.tone" x-text="tag.label"></span>
+                        </template>
+                        <span class="wb-tag" x-show="entry.tags.length > 2" :title="entry.tags.map(tag => tag.label).join('、')"
+                              x-text="'+' + (entry.tags.length - 2)"></span>
+                      </span>
                     </span>
-                    <span class="wb-row-reason" x-show="entry.actions.length || entry.waits.length" x-text="entry.actions[0] || entry.waits[0]"></span>
                   </button>
                 </template>
-                <button class="wb-queue-more" type="button" x-show="group.total > group.limit"
+                <button class="wb-queue-more" type="button" x-show="group.filtered > group.limit"
                         :aria-expanded="group.expanded" @click="toggleWorkbenchQueue(group.key)"
-                        x-text="group.expanded ? '收起' : '查看其余 ' + (group.total - group.limit) + ' 项'"></button>
+                        x-text="group.expanded ? '收起' : '查看其余 ' + (group.filtered - group.limit) + ' 项'"></button>
               </section>
             </template>
           </div>
@@ -818,7 +849,10 @@
             <template x-for="entry in (wbActiveEntry ? [wbActiveEntry] : [])" :key="entry.key">
               <div>
                 <header class="wb-detail-head">
-                  <span class="wb-ref" x-text="entry.label"></span>
+                  <div class="wb-detail-reference">
+                    <span class="wb-ref" x-text="entry.label"></span>
+                    <span class="wb-tag" x-show="entry.status" x-text="entry.issue ? entry.status : mrLabel(entry.mrs[0])"></span>
+                  </div>
                   <h3 x-text="entry.title"></h3>
                   <p class="wb-muted" x-text="[entry.project, entry.version, entry.issue?.assignee].filter(Boolean).join(' · ')"></p>
                   <div class="wb-actions">
@@ -828,10 +862,30 @@
                     <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制给 Codex</button>
                   </div>
                 </header>
-                <div class="wb-evidence">
-                  <p x-show="entry.issue"><b>Redmine</b> <span x-text="entry.issue?.status"></span></p>
-                  <template x-for="reason in entry.actions" :key="'a' + reason"><p class="wb-action-reason" x-text="reason"></p></template>
-                  <template x-for="reason in entry.waits" :key="'w' + reason"><p class="wb-wait-reason" x-text="reason"></p></template>
+                <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
+                     :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
+                  <div class="wb-focus-main">
+                    <div>
+                      <p class="wb-focus-label" x-text="entry.group === 'waiting' ? '等待事项' : '下一步'"></p>
+                      <strong x-text="entry.actions[0] || entry.waits[0]"></strong>
+                    </div>
+                    <template x-if="entry.priorityAction?.kind === 'ci'">
+                      <button class="wb-focus-button" type="button" @click="onCiClick(entry.priorityAction.mr, true)">查看失败项</button>
+                    </template>
+                    <template x-if="entry.priorityAction?.kind === 'conflict'">
+                      <a class="wb-focus-button" :href="entry.priorityAction.mr.web_url" target="_blank" rel="noreferrer">打开冲突 MR</a>
+                    </template>
+                    <template x-if="entry.priorityAction?.kind === 'discussion'">
+                      <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
+                              :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
+                    </template>
+                  </div>
+                  <details class="wb-secondary" x-show="entry.actions.length + entry.waits.length > 1">
+                    <summary x-text="'其他状态 ' + (entry.actions.length + entry.waits.length - 1)"></summary>
+                    <template x-for="(reason, index) in entry.actions.concat(entry.waits).slice(1)" :key="index">
+                      <p x-text="reason"></p>
+                    </template>
+                  </details>
                 </div>
                 <section class="wb-detail-section" x-show="entry.mrs.length">
                   <h4>Merge Request</h4>
@@ -839,7 +893,10 @@
                     <div class="wb-related">
                       <a class="wb-link" :href="mr.web_url" target="_blank" rel="noreferrer"
                          x-text="'!' + mr.iid + ' ' + mr.title"></a>
-                      <p class="wb-muted" x-text="mrLabel(mr) + (mr.pipeline ? ' · CI ' + mr.pipeline.status : ' · CI 未核实')"></p>
+                      <div class="wb-related-status">
+                        <span class="wb-tag" x-text="mrLabel(mr)"></span>
+                        <span class="wb-tag" :data-tone="mr.pipeline?.status === 'failed' ? 'danger' : ''" x-text="wbPipelineLabel(mr.pipeline?.status)"></span>
+                      </div>
                       <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
                       <div class="wb-actions">
                         <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
@@ -867,7 +924,9 @@
                     <a class="wb-link wb-relation" :href="workbenchIssueUrl(relation.id)" target="_blank" rel="noreferrer"
                        x-text="'#' + relation.id + ' · ' + relation.type"></a>
                   </template>
-                  <form class="wb-inline wb-link-form" @submit.prevent="saveWorkbenchLink(entry)">
+                  <details class="wb-secondary wb-association">
+                    <summary>管理关联</summary>
+                    <form class="wb-inline wb-link-form" @submit.prevent="saveWorkbenchLink(entry)">
                     <select x-model="wb.linkKind" aria-label="关联类型">
                       <template x-for="option in wbLinkOptions" :key="option.key"><option :value="option.key" x-text="option.label"></option></template>
                     </select>
@@ -875,8 +934,9 @@
                     <button type="submit" class="filter-chip" :disabled="!wb.linkInput.trim() || wb.linkBusy">关联</button>
                     <button type="button" class="filter-chip" x-show="wb.state.links[entry.key]?.[wb.linkKind]"
                             @click="clearWorkbenchLink(entry, wb.linkKind)">解除关联</button>
-                  </form>
-                  <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
+                    </form>
+                    <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
+                  </details>
                 </section>
                 <section class="wb-detail-section" x-show="wb.config?.local">
                   <h4>本机工作区</h4>
@@ -1314,7 +1374,7 @@
     <span class="dot-sep">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.5</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.6</span>
   </footer>
 </div>
 
@@ -1814,8 +1874,8 @@ function dashboard() {
 
     // ── CI pipeline（点 CI 弹详情窗：pipeline 先展示，job 明细按需异步加载）──
     pipelineKey(mr) { return mr.project_id + '!' + mr.iid; },
-    onCiClick(mr) {
-      this.ciModal = { mr, st: null, jobs: [], loadingPipeline: false, loadingJobs: false, jobsError: '', failedOnly: false };
+    onCiClick(mr, failedOnly = false) {
+      this.ciModal = { mr, st: null, jobs: [], loadingPipeline: false, loadingJobs: false, jobsError: '', failedOnly };
       return this.loadCiModal();
     },
     async loadCiModal(force = false) {

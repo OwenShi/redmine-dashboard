@@ -8,6 +8,20 @@ const WORKBENCH_GROUPS = [
   { key: 'waiting', label: '等待跟进', empty: '这里没有等待跟进的事项', limit: 6 },
   { key: 'done', label: '已完成', empty: '当前范围没有已完成事项', limit: 4 },
 ];
+const WORKBENCH_TAGS = {
+  ci: { label: 'CI 失败', tone: 'danger' },
+  conflict: { label: '冲突', tone: 'danger' },
+  rebase: { label: '待变基', tone: 'attention' },
+  review: { label: '待改动', tone: 'attention' },
+  discussion: { label: '待讨论', tone: 'attention' },
+  draft: { label: '待转正式', tone: 'attention' },
+  task: { label: '待推进', tone: 'neutral' },
+  running: { label: 'CI 运行中', tone: 'waiting' },
+  merge: { label: '待合入', tone: 'waiting' },
+  test: { label: '待测试', tone: 'waiting' },
+  dependency: { label: '等前置', tone: 'waiting' },
+  check: { label: '待核对', tone: 'neutral' },
+};
 const MERGE_BLOCKERS = {
   not_approved: '等待审批',
   blocked_status: '等待关联事项解除阻塞',
@@ -76,40 +90,45 @@ function recognizeWorkbenchRef(query, config) {
 function workbenchEntry(issue, mrs, related, meta) {
   const actions = [];
   const waits = [];
+  const attention = [];
+  const waitTags = new Set();
+  const addWait = (key, reason) => { waitTags.add(key); waits.push(reason); };
   const open = mrs.filter((mr) => mr.state === 'opened');
   const closed = issue && (issue.is_closed === true || meta.closed === true);
   const dependency = related.dependency;
   const qa = related.qa;
   const blocked = related.dependencyRef && dependency?.state !== 'merged';
   if (blocked) {
-    waits.push(dependency?.state === 'closed' ? '前置 MR 已关闭，需确认替代方案'
+    addWait('dependency', dependency?.state === 'closed' ? '前置 MR 已关闭，需确认替代方案'
       : dependency ? '等待前置 MR 合入' : '等待核实前置 MR');
   }
   for (const mr of open) {
     const label = '!' + mr.iid + ' ';
     const status = mr.pipeline?.status;
-    if (mr.has_conflicts) actions.push(label + '有冲突');
-    if (mr.has_unresolved_discussions) actions.push(label + '有未解决讨论');
-    if (mr.detailed_merge_status === 'need_rebase') actions.push(label + '需要 rebase');
-    if (mr.detailed_merge_status === 'requested_changes') actions.push(label + '有评审修改请求');
-    if (status === 'failed') actions.push(label + 'CI 失败');
+    if (status === 'failed') attention.push({ kind: 'ci', rank: 4, text: label + 'CI 失败', mr });
+    if (mr.has_conflicts) attention.push({ kind: 'conflict', rank: 3, text: label + '有冲突', mr });
+    if (mr.detailed_merge_status === 'need_rebase') attention.push({ kind: 'rebase', rank: 2, text: label + '需要 rebase', mr });
+    if (mr.detailed_merge_status === 'requested_changes') attention.push({ kind: 'review', rank: 2, text: label + '有评审修改请求', mr });
+    if (mr.has_unresolved_discussions) attention.push({ kind: 'discussion', rank: 1, text: label + '有未解决讨论', mr });
     if (!blocked && status === 'success' && mr.draft) actions.push(label + '已通过 CI，确认是否转正式');
-    if (MERGE_BLOCKERS[mr.detailed_merge_status]) waits.push(label + MERGE_BLOCKERS[mr.detailed_merge_status]);
-    if (ACTIVE_PIPELINES.has(status)) waits.push(label + 'CI 进行中');
-    if (!status && !mr.draft && !mr.has_conflicts && !mr.has_unresolved_discussions) waits.push(label + '待核实 CI');
-    if (MERGE_CHECKS.has(mr.detailed_merge_status)) waits.push(label + 'GitLab 正在检查');
+    if (MERGE_BLOCKERS[mr.detailed_merge_status]) addWait('check', label + MERGE_BLOCKERS[mr.detailed_merge_status]);
+    if (ACTIVE_PIPELINES.has(status)) addWait('running', label + 'CI 进行中');
+    if (!status && !mr.draft && !mr.has_conflicts && !mr.has_unresolved_discussions) addWait('check', label + '待核实 CI');
+    if (MERGE_CHECKS.has(mr.detailed_merge_status)) addWait('check', label + 'GitLab 正在检查');
     if (status === 'success' && !mr.draft && ['mergeable', 'can_be_merged'].includes(mr.detailed_merge_status)
       && !mr.has_conflicts && !mr.has_unresolved_discussions) {
-      waits.push(label + '等待合入');
+      addWait('merge', label + '等待合入');
     }
     if ((status === 'canceled' || status === 'manual') && !blocked) actions.push(label + '确认 CI 是否需要继续');
   }
-  if (related.qaRef && !qa) waits.push('等待核实测试工单');
+  attention.sort((a, b) => b.rank - a.rank);
+  actions.unshift(...attention.map((item) => item.text));
+  if (related.qaRef && !qa) addWait('test', '等待核实测试工单');
   if (qa && qa.is_closed !== true && !/^(resolved|verified|closed)$/i.test(qa.status)) {
-    waits.push('测试工单 #' + qa.id + ' · ' + (qa.status || '状态未知'));
+    addWait('test', '测试工单 #' + qa.id + ' · ' + (qa.status || '状态未知'));
   }
   if (issue && !closed && !open.length && !qa && !blocked) {
-    if (/^(testable|resolved|verified)$/i.test(issue.status)) waits.push('等待测试或核对验收');
+    if (/^(testable|resolved|verified)$/i.test(issue.status)) addWait('test', '等待测试或核对验收');
     else actions.push(mrs.some((mr) => mr.state === 'merged') ? '代码已合入，核对交付状态' : '推进工单');
   }
   if (issue && !closed && open.every((mr) => !mr.draft) && !actions.length && !waits.length) actions.push('核对交付状态');
@@ -119,8 +138,11 @@ function workbenchEntry(issue, mrs, related, meta) {
   if (dependency?.state === 'closed') actions.push('核对已关闭的前置 MR');
 
   const primary = issue ? issueRef(issue) : mrRef(mrs[0]);
-  const urgency = open.some((mr) => mr.has_conflicts || mr.pipeline?.status === 'failed') ? 2
-    : open.some((mr) => mr.has_unresolved_discussions || ['need_rebase', 'requested_changes'].includes(mr.detailed_merge_status)) ? 1 : 0;
+  const priorityAction = attention[0] || null;
+  const urgency = priorityAction?.rank || 0;
+  const group = actions.length ? 'action' : waits.length ? 'waiting' : 'done';
+  const tags = group === 'action' ? new Set(attention.length ? attention.map((item) => item.kind)
+    : [!blocked && open.some((mr) => mr.draft && mr.pipeline?.status === 'success') ? 'draft' : 'task']) : waitTags;
   const updated = [issue?.updated_on, ...mrs.map((mr) => mr.updated_at)].reduce((latest, time) =>
     Math.max(latest, Date.parse(time) || 0), 0);
   return {
@@ -135,11 +157,13 @@ function workbenchEntry(issue, mrs, related, meta) {
     status: issue?.status || mrs[0]?.state || '',
     updated,
     urgency,
+    priorityAction,
+    tags: [...tags].map((key) => ({ key, ...WORKBENCH_TAGS[key] })),
     mine: meta.mine,
     followed: meta.followed,
     inQueue: meta.inQueue,
     actions, waits,
-    group: actions.length ? 'action' : waits.length ? 'waiting' : 'done',
+    group,
   };
 }
 
@@ -185,14 +209,13 @@ function workbench() {
       state: readWorkbenchState(), config: null, mine: [], recent: [], items: {}, failures: {},
       entries: [], visible: [], active: null,
       loading: false, fetchedAt: '', error: '', notice: '', failedSources: [], remaining: 0,
-      scope: 'all', project: '', version: '', viewId: '', viewName: '',
-      selected: '', section: 'queue', expanded: {}, worktrees: [], worktreeErrors: [],
+      scope: 'all', project: '', version: '', viewId: '', viewName: '', saveViewOpen: false,
+      selected: '', section: 'queue', queue: 'action', tag: '', expanded: {}, worktrees: [], worktreeErrors: [],
       linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
       discussions: {}, discussionBusy: {}, discussionErrors: {},
       searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0,
       copyFallback: '',
     },
-    wbGroups: WORKBENCH_GROUPS,
     wbLinkOptions: WB_LINKS,
 
     persistWorkbench() {
@@ -356,7 +379,7 @@ function workbench() {
       wb.entries = entries;
       wb.visible = visible;
       wb.active = wb.selected ? entries.find((entry) => entry.key === wb.selected) || null
-        : visible.find((entry) => entry.group === 'action') || visible[0] || null;
+        : visible.find((entry) => entry.group === wb.queue && (!wb.tag || entry.tags.some((tag) => tag.key === wb.tag))) || null;
     },
     get wbProjects() {
       return [...new Map(this.wb.entries.filter((entry) => entry.inQueue && entry.project)
@@ -370,13 +393,42 @@ function workbench() {
     },
     get wbVisible() { return this.wb.visible; },
     get wbActiveEntry() { return this.wb.active; },
+    get wbFilterTags() {
+      const counts = new Map();
+      for (const entry of this.wbVisible) {
+        if (entry.group !== this.wb.queue) continue;
+        for (const tag of entry.tags) counts.set(tag.key, (counts.get(tag.key) || 0) + 1);
+      }
+      return Object.entries(WORKBENCH_TAGS).filter(([key]) => counts.has(key) || key === this.wb.tag)
+        .map(([key, tag]) => ({ ...tag, key, count: counts.get(key) || 0 }));
+    },
     get wbQueueGroups() {
       const entries = this.wbVisible;
       return WORKBENCH_GROUPS.map((group) => {
         const matches = entries.filter((entry) => entry.group === group.key);
+        const filtered = group.key === this.wb.queue && this.wb.tag
+          ? matches.filter((entry) => entry.tags.some((tag) => tag.key === this.wb.tag)) : matches;
         const expanded = Boolean(this.wb.expanded[group.key]);
-        return { ...group, total: matches.length, expanded, entries: expanded ? matches : matches.slice(0, group.limit) };
+        const blocked = matches.filter((entry) => entry.urgency >= 3).length;
+        return { ...group, total: matches.length, filtered: filtered.length, blocked, expanded,
+          entries: expanded ? filtered : filtered.slice(0, group.limit) };
       });
+    },
+    showWorkbenchQueue(key) {
+      if (this.wb.queue !== key) {
+        this.wb.tag = '';
+        this.wb.selected = '';
+      }
+      this.wb.queue = key;
+      this.wb.section = 'queue';
+    },
+    filterWorkbenchTag(key) {
+      this.wb.tag = this.wb.tag === key ? '' : key;
+      this.wb.selected = '';
+    },
+    workbenchRowTags(entry) {
+      const active = entry.tags.find((tag) => tag.key === this.wb.tag);
+      return active ? [active, ...entry.tags.filter((tag) => tag !== active)].slice(0, 2) : entry.tags.slice(0, 2);
     },
     toggleWorkbenchQueue(key) { this.wb.expanded[key] = !this.wb.expanded[key]; },
     get wbFailedLookups() { return Object.values(this.wb.failures); },
@@ -400,6 +452,8 @@ function workbench() {
       }
       if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
         this.$nextTick(() => this.$refs.wbDetail?.scrollIntoView({ block: 'start' }));
+      } else {
+        this.$nextTick(() => { if (this.$refs.wbDetail) this.$refs.wbDetail.scrollTop = 0; });
       }
     },
 
@@ -472,12 +526,19 @@ function workbench() {
     wbDiscussionLabel(state) {
       return ({ self: '我发起 · 未解决', replied: '我已回复 · 未解决', unanswered: '我尚未回复', open: '未解决' })[state];
     },
+    wbPipelineLabel(status) {
+      return ({
+        failed: 'CI 失败', success: 'CI 已通过', canceled: 'CI 已取消',
+        skipped: 'CI 已跳过', manual: 'CI 待手动执行',
+      })[status] || (ACTIVE_PIPELINES.has(status) ? 'CI 进行中' : 'CI 未核实');
+    },
     workbenchIssueUrl(id) { return (this.wb.config?.redmineUrl || '') + '/issues/' + id; },
 
     wbChangeFilters(resetVersion = false) {
       if (resetVersion) this.wb.version = '';
       this.wb.viewId = '';
       this.wb.selected = '';
+      this.wb.tag = '';
     },
     saveWorkbenchView() {
       const wb = this.wb;
@@ -488,6 +549,7 @@ function workbench() {
       wb.state.views = [...wb.state.views.filter((item) => item.id !== view.id), view];
       wb.viewId = view.id;
       wb.viewName = '';
+      wb.saveViewOpen = false;
       this.persistWorkbench();
     },
     useWorkbenchView(id) {
@@ -499,6 +561,7 @@ function workbench() {
       wb.project = view.project;
       wb.version = view.version;
       wb.selected = '';
+      wb.tag = '';
     },
     get wbSnapshotKey() {
       return JSON.stringify([this.wb.scope, this.wb.project, this.wb.version]);
@@ -644,6 +707,11 @@ function workbench() {
     openWorkbenchResult(result) {
       this.wb.items[result.key] = result.item;
       this.closeWorkbenchSearch();
+      const queued = this.wbVisible.find((entry) => entry.key === result.key);
+      if (queued) {
+        this.showWorkbenchQueue(queued.group);
+        this.wb.tag = '';
+      }
       this.selectWorkbench(result);
     },
     trapWorkbenchFocus(event) {

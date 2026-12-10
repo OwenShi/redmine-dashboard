@@ -442,6 +442,8 @@ function simplifyMr(mr) {
     project_id: mr.project_id,
     project_path: projectPath,
     title: mr.title || '',
+    author: mr.author?.username || '',
+    assignees: (mr.assignees || []).map((user) => user.username).filter(Boolean),
     state: mr.state || 'opened', // opened | merged | closed | locked
     draft: Boolean(mr.draft || mr.work_in_progress),
     has_conflicts: Boolean(mr.has_conflicts),
@@ -584,13 +586,12 @@ async function handleMrPipeline(res, query) {
   sendJson(res, 200, data);
 }
 
-async function gitlabGetPages(endpoint) {
-  const items = new Map();
+async function* gitlabPages(endpoint, params) {
   let page = 1;
   while (true) {
-    const { data, headers } = await gitlabRequest(endpoint, { per_page: 100, page });
+    const { data, headers } = await gitlabRequest(endpoint, { ...params, per_page: 100, page });
     if (!Array.isArray(data)) throw new Error('GitLab 返回了无效的列表');
-    for (const item of data) items.set(item.id, item);
+    yield data;
 
     const link = (headers.link || '').match(/<([^>]+)>\s*;\s*rel="?next"?(?=\s*(?:,|;|$))/i);
     const next = link ? new URL(link[1], GITLAB_URL).searchParams.get('page') : headers['x-next-page'];
@@ -601,7 +602,21 @@ async function gitlabGetPages(endpoint) {
     }
     page = nextPage;
   }
+}
+
+async function gitlabGetPages(endpoint, params) {
+  const items = new Map();
+  for await (const page of gitlabPages(endpoint, params)) {
+    for (const item of page) items.set(item.id, item);
+  }
   return [...items.values()];
+}
+
+async function gitlabSome(endpoint, match) {
+  for await (const page of gitlabPages(endpoint)) {
+    if (page.some(match)) return true;
+  }
+  return false;
 }
 
 /** GET /api/mr-jobs?project_id=&pipeline_id=&force=1 — 某条流水线的 job 列表（按需，60s 缓存） */
@@ -672,7 +687,7 @@ async function handleUser(res) {
 
 const handleWorkbench = createWorkbenchApi({
   redmineUrl: REDMINE_URL, gitlabUrl: GITLAB_URL, gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
-  redmineGet, gitlabGet, gitlabGetPages, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
+  redmineGet, gitlabGet, gitlabGetPages, gitlabSome, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
   sendJson: (res, status, data) => sendJson(res, status, data, false),
 });
 

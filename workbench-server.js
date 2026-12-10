@@ -10,6 +10,10 @@ const LOCAL_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 const PROJECT = /^(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*$/i;
 const LIVE_TTL = 60_000;
 const MR_SYNC_TTL = 15 * 60_000;
+const ROLE_LIST_TTL = 4 * 60_000;
+const COMMIT_SCAN_TTL = 60 * 60_000;
+const COMMIT_HEAD_TTL = 24 * COMMIT_SCAN_TTL;
+const RECENT_MR_DAYS = 180;
 const ACTIVE_CI = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
 
 function numericId(value) {
@@ -95,13 +99,91 @@ function unresolvedDiscussions(discussions, currentUser) {
   });
 }
 
+function recentComment(discussions, currentUser) {
+  if (!currentUser) return null;
+  const cutoff = Date.now() - 2 * 86400_000;
+  let recent = null;
+  let latest = cutoff;
+  for (const discussion of discussions) {
+    for (const note of discussion.notes || []) {
+      if (note.system || !note.author?.username || note.author.id === currentUser) continue;
+      const time = Date.parse(note.created_at);
+      if (time > latest) {
+        recent = { id: note.id, author: note.author.username, created_at: note.created_at };
+        latest = time;
+      }
+    }
+  }
+  return recent;
+}
+
 function createWorkbenchApi(deps) {
-  const { redmineUrl, gitlabUrl, gitlabAvailable, redmineGet, gitlabGet, gitlabGetPages,
+  const { redmineUrl, gitlabUrl, gitlabAvailable, redmineGet, gitlabGet, gitlabGetPages, gitlabSome,
     simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson } = deps;
   const repositories = [...new Set((process.env.WORKBENCH_REPOS || '').split(path.delimiter)
     .map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item)))].slice(0, 12);
   const allowedHosts = new Set((process.env.WORKBENCH_HOSTS || '').split(',')
     .map((host) => host.trim().toLowerCase()).filter(Boolean));
+  const configuredProject = (process.env.WORKBENCH_COMMIT_PROJECT || '').trim();
+  const commitProject = PROJECT.test(configuredProject) ? configuredProject : '';
+  const commitEmail = (process.env.WORKBENCH_COMMIT_EMAIL || '').trim().toLowerCase();
+  const currentGitLabUser = () => withCache('wb:gitlab-user', 600_000, false, () => gitlabGet('/user'));
+
+  async function findRoleMrs(user, force) {
+    const filters = [['assignee', 'assignee_id'], ['reviewer', 'reviewer_id']];
+    const results = await Promise.allSettled(filters.map(([role, filter]) =>
+      withCache('wb:mr-role:' + role, ROLE_LIST_TTL, force, () =>
+        gitlabGetPages('/merge_requests', { scope: 'all', state: 'opened', [filter]: user.id }))));
+    const merged = new Map();
+    const failedRoles = [];
+    for (const [index, result] of results.entries()) {
+      const [role] = filters[index];
+      if (result.status === 'rejected') {
+        failedRoles.push(role);
+        continue;
+      }
+      for (const row of result.value) {
+        if (row.draft || row.work_in_progress || row.state !== 'opened') continue;
+        const key = row.project_id + '!' + row.iid;
+        if (!merged.has(key)) merged.set(key, { mr: simplifyMr(row), roles: row.author?.id === user.id ? ['author'] : [] });
+        merged.get(key).roles.push(role);
+      }
+    }
+    return { entries: [...merged.values()], failedRoles };
+  }
+
+  async function scanCommitMrs(user, email) {
+    const endpoint = '/projects/' + encodeURIComponent(commitProject) + '/merge_requests';
+    const since = new Date(Date.now() - RECENT_MR_DAYS * 86400_000).toISOString();
+    const rows = await gitlabGetPages(endpoint, { state: 'opened', updated_after: since, order_by: 'updated_at', sort: 'desc' });
+    const candidates = rows.filter((mr) => mr.state === 'opened' && !mr.draft && !mr.work_in_progress
+      && mr.author?.id !== user.id && !mr.assignees?.some((assignee) => assignee.id === user.id)
+      && !mr.reviewers?.some((reviewer) => reviewer.id === user.id));
+    const entries = [];
+    let errors = 0;
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
+      while (cursor < candidates.length) {
+        const mr = candidates[cursor++];
+        try {
+          const readCommits = () => gitlabSome(endpoint + '/' + mr.iid + '/commits',
+            (commit) => (commit.author_email || '').trim().toLowerCase() === email);
+          const found = mr.sha
+            ? await withCache('wb:commit-head:' + mr.project_id + '!' + mr.iid + ':' + mr.sha, COMMIT_HEAD_TTL, false, readCommits)
+            : await readCommits();
+          if (found) entries.push(simplifyMr(mr));
+        } catch (error) {
+          if (error.statusCode === 429) {
+            cursor = candidates.length;
+            errors += 1;
+            return;
+          }
+          errors += 1;
+        }
+      }
+    }));
+    return { entries, errors, fetchedAt: new Date().toISOString() };
+  }
 
   return async (req, res, url) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: '工作台接口支持 GET' });
@@ -109,7 +191,7 @@ function createWorkbenchApi(deps) {
     if (url.pathname === '/api/workbench/config') {
       if (!access) return sendJson(res, 200, { enabled: false });
       return sendJson(res, 200, {
-        enabled: true, redmineUrl, gitlabUrl, gitlabAvailable,
+        enabled: true, redmineUrl, gitlabUrl, gitlabAvailable, commitProject, mrRolesAvailable: gitlabAvailable,
         local: access === 'local',
         worktreesConfigured: access === 'local' && repositories.length > 0,
       });
@@ -123,6 +205,21 @@ function createWorkbenchApi(deps) {
         case '/api/workbench/worktrees':
           if (access !== 'local') return sendJson(res, 403, { error: '请通过本机地址查看工作区' });
           return sendJson(res, 200, await withCache('wb:worktrees', 15_000, force, () => listWorktrees(repositories)));
+        case '/api/workbench/mr-roles': {
+          if (!gitlabAvailable) return sendJson(res, 503, { error: '未配置 GitLab' });
+          const user = await currentGitLabUser();
+          if (!user?.id) return sendJson(res, 502, { error: '无法辨认当前 GitLab 账号' });
+          return sendJson(res, 200, await findRoleMrs(user, force));
+        }
+        case '/api/workbench/mr-commits': {
+          if (!gitlabAvailable || !commitProject) return sendJson(res, 503, { error: '未配置提交补查项目' });
+          const user = await currentGitLabUser();
+          const email = commitEmail || (user?.email || user?.public_email || '').trim().toLowerCase();
+          if (!user?.id || !email) return sendJson(res, 422, { error: '请配置 GitLab 提交邮箱' });
+          const data = await withCache('wb:mr-commits', (cached) => cached.errors ? LIVE_TTL : COMMIT_SCAN_TTL,
+            false, () => scanCommitMrs(user, email));
+          return sendJson(res, 200, data);
+        }
         case '/api/workbench/lookup': {
           const id = query.get('id');
           const kind = query.get('kind');
@@ -159,13 +256,10 @@ function createWorkbenchApi(deps) {
           if (!gitlabAvailable) return sendJson(res, 503, { error: '未配置 GitLab' });
           const endpoint = '/projects/' + project + '/merge_requests/' + id + '/discussions';
           const data = await withCache('wb:discussion:' + project + '!' + id, LIVE_TTL, force, async () => {
-            const [discussions, user] = await Promise.all([
-              gitlabGetPages(endpoint),
-              withCache('wb:gitlab-user', 600_000, false, () => gitlabGet('/user')).catch(() => null),
-            ]);
-            return unresolvedDiscussions(discussions, user?.id);
+            const [discussions, user] = await Promise.all([gitlabGetPages(endpoint), currentGitLabUser().catch(() => null)]);
+            return { discussions: unresolvedDiscussions(discussions, user?.id), lastComment: recentComment(discussions, user?.id) };
           });
-          return sendJson(res, 200, { discussions: data });
+          return sendJson(res, 200, data);
         }
         default:
           return sendJson(res, 404, { error: '工作台接口不存在' });

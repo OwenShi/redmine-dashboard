@@ -775,6 +775,12 @@
             <template x-for="version in wbVersions" :key="version.key"><option :value="version.key" x-text="version.label"></option></template>
           </select>
         </label>
+        <label class="select-wrap toolbar-select" x-show="wb.config?.mrRolesAvailable">
+          <select x-model="wb.role" aria-label="MR 角色" @change="wbChangeFilters()">
+            <option value="">全部角色</option>
+            <template x-for="(label, role) in wbRoleLabels" :key="role"><option :value="role" x-text="label"></option></template>
+          </select>
+        </label>
         <label class="select-wrap toolbar-select" x-show="wb.state.views.length">
           <select :value="wb.viewId" aria-label="打开保存的视图" @change="useWorkbenchView($event.target.value)">
             <option value="" :selected="!wb.viewId">当前筛选</option>
@@ -783,6 +789,12 @@
             </template>
           </select>
         </label>
+        <div class="wb-inline" x-show="wb.config?.gitlabAvailable && wb.config?.commitProject">
+          <button class="filter-chip" type="button" @click="scanWorkbenchCommits()"
+                  :disabled="wb.commitBusy || wb.loading" :title="'补查 ' + wb.config?.commitProject + ' 的提交'"
+                  x-text="wb.commitBusy ? '补查中…' : '补查提交'"></button>
+          <span class="wb-muted" x-show="wb.commitInfo" x-text="wb.commitInfo" role="status"></span>
+        </div>
         <div class="wb-save-view">
           <button class="filter-chip" type="button" x-show="!wb.saveViewOpen"
                   @click="wb.saveViewOpen = true; $nextTick(() => $refs.wbViewName?.focus())">保存视图</button>
@@ -829,6 +841,9 @@
                       <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
                         <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
                       <span class="wb-row-tags">
+                        <span class="wb-role-label" x-show="entry.roles.some(role => role !== 'author')"
+                              x-text="wbRoleLabels[entry.roles.find(role => role !== 'author')]"
+                              :title="entry.roles.map(role => wbRoleLabels[role]).join('、')"></span>
                         <template x-for="tag in workbenchRowTags(entry)" :key="tag.key">
                           <span class="wb-tag" :data-tone="tag.tone" x-text="tag.label"></span>
                         </template>
@@ -896,6 +911,12 @@
                       <div class="wb-related-status">
                         <span class="wb-tag" x-text="mrLabel(mr)"></span>
                         <span class="wb-tag" :data-tone="mr.pipeline?.status === 'failed' ? 'danger' : ''" x-text="wbPipelineLabel(mr.pipeline?.status)"></span>
+                        <template x-for="role in (mr.roles || [])" :key="role">
+                          <span class="wb-role-label" x-text="wbRoleLabels[role]"></span>
+                        </template>
+                        <span class="wb-muted" x-show="mr.assignees?.length || mr.author"
+                              x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"
+                              :title="(mr.assignees || []).join('、')"></span>
                       </div>
                       <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
                       <div class="wb-actions">
@@ -905,7 +926,15 @@
                                 :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
                       </div>
                       <p class="wb-muted" x-show="wb.discussionErrors[workbenchMrKey(mr)]" x-text="wb.discussionErrors[workbenchMrKey(mr)]"></p>
-                      <p class="wb-muted" x-show="wb.discussions[workbenchMrKey(mr)]?.length === 0">没有未解决讨论</p>
+                      <template x-if="wb.discussions[workbenchMrKey(mr)]">
+                        <div class="wb-discussion-summary wb-muted">
+                          <span x-text="'未解决讨论 ' + wb.discussions[workbenchMrKey(mr)].length"></span>
+                          <template x-if="wb.lastComments[workbenchMrKey(mr)]">
+                            <a class="wb-link" :href="mr.web_url + '#note_' + wb.lastComments[workbenchMrKey(mr)].id"
+                               target="_blank" rel="noreferrer" x-text="'最近评论 @' + wb.lastComments[workbenchMrKey(mr)].author"></a>
+                          </template>
+                        </div>
+                      </template>
                       <template x-for="discussion in (wb.discussions[workbenchMrKey(mr)] || [])" :key="discussion.id">
                         <a class="wb-discussion" :href="mr.web_url + '#note_' + discussion.id" target="_blank" rel="noreferrer">
                           <b x-text="wbDiscussionLabel(discussion.state)"></b><span x-text="discussion.excerpt"></span>
@@ -1374,7 +1403,7 @@
     <span class="dot-sep">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.6</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.7</span>
   </footer>
 </div>
 
@@ -1783,20 +1812,21 @@ function dashboard() {
     },
 
     // ── MR 关联（三级匹配：分支名精确 → 标题 Refs/Fix #N → 分支数字 token）──
-    get mrIndex() {
-      if (!this._mrIndex) {
-        const byBranch = new Map();
-        const byId = new Map();
-        const put = (map, key, mr) => {
-          if (!map.has(key)) map.set(key, []);
-          map.get(key).push(mr);
-        };
-        for (const mr of this.mrs) {
-          if (mr.source_branch) put(byBranch, mr.source_branch, mr);
-          for (const id of this.mrRefIds(mr)) put(byId, id, mr);
-        }
-        this._mrIndex = { byBranch, byId };
+    buildMrIndex(mrs) {
+      const byBranch = new Map();
+      const byId = new Map();
+      const put = (map, key, mr) => {
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(mr);
+      };
+      for (const mr of mrs) {
+        if (mr.source_branch) put(byBranch, mr.source_branch, mr);
+        for (const id of this.mrRefIds(mr)) put(byId, id, mr);
       }
+      return { byBranch, byId };
+    },
+    get mrIndex() {
+      if (!this._mrIndex) this._mrIndex = this.buildMrIndex(this.mrs);
       return this._mrIndex;
     },
     mrRefIds(mr) {
@@ -1812,8 +1842,7 @@ function dashboard() {
       }
       return ids;
     },
-    mrsFor(issue) {
-      const idx = this.mrIndex;
+    mrsFor(issue, idx = this.mrIndex) {
       if (!idx.byBranch.size && !idx.byId.size) return [];
       const found = new Map();
       const key = (mr) => mr.project_id + '!' + mr.iid;

@@ -14,6 +14,7 @@ const WORKBENCH_TAGS = {
   rebase: { label: '待变基', tone: 'attention' },
   review: { label: '待改动', tone: 'attention' },
   discussion: { label: '待讨论', tone: 'attention' },
+  peerReview: { label: '待评审', tone: 'attention' },
   draft: { label: '待转正式', tone: 'attention' },
   task: { label: '待推进', tone: 'neutral' },
   running: { label: 'CI 运行中', tone: 'waiting' },
@@ -22,6 +23,7 @@ const WORKBENCH_TAGS = {
   dependency: { label: '等前置', tone: 'waiting' },
   check: { label: '待核对', tone: 'neutral' },
 };
+const MR_ROLE_LABELS = { author: '创建', assignee: '指派', reviewer: '评审', contributor: '有提交' };
 const MERGE_BLOCKERS = {
   not_approved: '等待审批',
   blocked_status: '等待关联事项解除阻塞',
@@ -92,6 +94,7 @@ function workbenchEntry(issue, mrs, related, meta) {
   const waits = [];
   const attention = [];
   const waitTags = new Set();
+  let reviewAction = false;
   const addWait = (key, reason) => { waitTags.add(key); waits.push(reason); };
   const open = mrs.filter((mr) => mr.state === 'opened');
   const closed = issue && (issue.is_closed === true || meta.closed === true);
@@ -105,6 +108,17 @@ function workbenchEntry(issue, mrs, related, meta) {
   for (const mr of open) {
     const label = '!' + mr.iid + ' ';
     const status = mr.pipeline?.status;
+    const reviewOnly = mr.roles?.length === 1 && mr.roles[0] === 'reviewer';
+    if (reviewOnly) {
+      if (mr.draft) addWait('check', label + '等待转正式');
+      else if (status === 'failed') addWait('ci', label + 'CI 失败，等待作者处理');
+      else if (mr.has_conflicts || mr.detailed_merge_status === 'need_rebase') addWait('conflict', label + '等作者处理合入阻塞');
+      else {
+        actions.push(label + '核对评审');
+        reviewAction = true;
+      }
+      continue;
+    }
     if (status === 'failed') attention.push({ kind: 'ci', rank: 4, text: label + 'CI 失败', mr });
     if (mr.has_conflicts) attention.push({ kind: 'conflict', rank: 3, text: label + '有冲突', mr });
     if (mr.detailed_merge_status === 'need_rebase') attention.push({ kind: 'rebase', rank: 2, text: label + '需要 rebase', mr });
@@ -142,7 +156,7 @@ function workbenchEntry(issue, mrs, related, meta) {
   const urgency = priorityAction?.rank || 0;
   const group = actions.length ? 'action' : waits.length ? 'waiting' : 'done';
   const tags = group === 'action' ? new Set(attention.length ? attention.map((item) => item.kind)
-    : [!blocked && open.some((mr) => mr.draft && mr.pipeline?.status === 'success') ? 'draft' : 'task']) : waitTags;
+    : [reviewAction ? 'peerReview' : !blocked && open.some((mr) => mr.draft && mr.pipeline?.status === 'success') ? 'draft' : 'task']) : waitTags;
   const updated = [issue?.updated_on, ...mrs.map((mr) => mr.updated_at)].reduce((latest, time) =>
     Math.max(latest, Date.parse(time) || 0), 0);
   return {
@@ -159,6 +173,7 @@ function workbenchEntry(issue, mrs, related, meta) {
     urgency,
     priorityAction,
     tags: [...tags].map((key) => ({ key, ...WORKBENCH_TAGS[key] })),
+    roles: [...new Set(mrs.flatMap((mr) => mr.roles || []))],
     mine: meta.mine,
     followed: meta.followed,
     inQueue: meta.inQueue,
@@ -207,16 +222,18 @@ function workbench() {
   return {
     wb: {
       state: readWorkbenchState(), config: null, mine: [], recent: [], items: {}, failures: {},
+      roleMrs: [], commitMrs: [], commitBusy: false, commitInfo: '',
       entries: [], visible: [], active: null,
       loading: false, fetchedAt: '', error: '', notice: '', failedSources: [], remaining: 0,
-      scope: 'all', project: '', version: '', viewId: '', viewName: '', saveViewOpen: false,
+      scope: 'all', project: '', version: '', role: '', viewId: '', viewName: '', saveViewOpen: false,
       selected: '', section: 'queue', queue: 'action', tag: '', expanded: {}, worktrees: [], worktreeErrors: [],
       linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
-      discussions: {}, discussionBusy: {}, discussionErrors: {},
+      discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {},
       searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0,
       copyFallback: '',
     },
     wbLinkOptions: WB_LINKS,
+    wbRoleLabels: MR_ROLE_LABELS,
 
     persistWorkbench() {
       try {
@@ -245,8 +262,10 @@ function workbench() {
         const worktrees = config.then((settings) => settings.worktreesConfigured
           ? this.api('/api/workbench/worktrees' + (force ? '?force=1' : ''))
           : { worktrees: [], errors: [] });
-        const [configResult, issuesResult, recentResult, treeResult] =
-          await Promise.allSettled([config, overview, recent, worktrees, this.loadMrs(force)]);
+        const roles = config.then((settings) => settings.mrRolesAvailable
+          ? this.api('/api/workbench/mr-roles' + (force ? '?force=1' : '')) : { entries: [], failedRoles: [] });
+        const [configResult, issuesResult, recentResult, treeResult, rolesResult] =
+          await Promise.allSettled([config, overview, recent, worktrees, roles, this.loadMrs(force)]);
         if (configResult.status === 'fulfilled') wb.config = configResult.value;
         else wb.failedSources.push(configResult.reason.message);
         if (issuesResult.status === 'fulfilled') {
@@ -258,6 +277,12 @@ function workbench() {
           wb.worktrees = treeResult.value.worktrees;
           wb.worktreeErrors = treeResult.value.errors;
         } else if (wb.config?.worktreesConfigured) wb.failedSources.push('本机 worktree 读取失败');
+        if (rolesResult.status === 'fulfilled') {
+          wb.roleMrs = rolesResult.value.entries || [];
+          if (rolesResult.value.failedRoles?.length) {
+            wb.failedSources.push('MR ' + rolesResult.value.failedRoles.map((role) => MR_ROLE_LABELS[role]).join('、') + '清单读取失败');
+          }
+        } else if (wb.config?.mrRolesAvailable) wb.failedSources.push('参与 MR 读取失败');
 
         const refs = new Map();
         const add = (ref) => refs.set(refKey(ref), { ref });
@@ -265,7 +290,7 @@ function workbench() {
         for (const links of Object.values(wb.state.links)) {
           for (const ref of Object.values(links)) if (ref) add(ref);
         }
-        for (const mr of this.mrs) {
+        for (const { mr } of this.workbenchMrSources().values()) {
           const ref = mrRef(mr);
           const key = refKey(ref);
           const wasOpen = wb.items[key]?.state === 'opened';
@@ -290,6 +315,53 @@ function workbench() {
       } finally {
         wb.remaining = 0;
         wb.loading = false;
+      }
+    },
+
+    workbenchMrSources() {
+      const sources = new Map();
+      const add = (mr, roles) => {
+        const key = refKey(mrRef(mr));
+        const existing = sources.get(key);
+        const updated = Date.parse(mr.updated_at) || 0;
+        const previous = Date.parse(existing?.mr.updated_at) || 0;
+        const summary = existing && previous >= updated ? existing.mr : mr;
+        sources.set(key, { mr: summary, roles: [...new Set([...(existing?.roles || []), ...roles])] });
+      };
+      for (const mr of this.mrs) add(mr, ['author']);
+      for (const entry of this.wb.roleMrs) add(entry.mr, entry.roles);
+      for (const mr of this.wb.commitMrs) add(mr, ['contributor']);
+      return sources;
+    },
+
+    async scanWorkbenchCommits() {
+      const wb = this.wb;
+      if (!wb.config?.commitProject || wb.commitBusy || wb.loading) return;
+      wb.commitBusy = true;
+      wb.commitInfo = '';
+      try {
+        const data = await this.api('/api/workbench/mr-commits');
+        wb.commitMrs = data.entries;
+        let errors = data.errors;
+        await eachLimited(data.entries, 4, async (mr) => {
+          try { await this.readWorkbenchRef(mrRef(mr), { sync: true, mr }); }
+          catch { errors += 1; }
+        });
+        wb.commitInfo = '补查 ' + data.entries.length + ' 项' + (errors ? ' · 部分查询失败' : '');
+        if (data.entries.length) {
+          wb.scope = 'all';
+          wb.project = '';
+          wb.version = '';
+          wb.role = 'contributor';
+          this.wbChangeFilters();
+          wb.section = 'queue';
+          const first = this.buildWorkbenchEntries().find((entry) => entry.inQueue && entry.roles.includes('contributor'));
+          if (first) this.showWorkbenchQueue(first.group);
+        }
+      } catch (error) {
+        wb.commitInfo = error.message;
+      } finally {
+        wb.commitBusy = false;
       }
     },
 
@@ -321,8 +393,8 @@ function workbench() {
       const issues = new Map([...wb.recent, ...wb.mine].map((issue) => [refKey(issueRef(issue)), issue]));
       const mine = new Set(issues.keys());
       const followed = new Set(wb.state.follows.map(refKey));
-      const mrs = new Map(this.mrs.map((mr) => [refKey(mrRef(mr)), mr]));
-      const authored = new Set(mrs.keys());
+      const sources = this.workbenchMrSources();
+      const mrs = new Map([...sources].map(([key, value]) => [key, value.mr]));
       for (const [key, item] of Object.entries(wb.items)) {
         if (key.startsWith('issue:')) {
           if (mine.has(key) || followed.has(key) || key === wb.selected) issues.set(key, item);
@@ -335,15 +407,18 @@ function workbench() {
           mrs.set(key, changed ? summary : item);
         }
       }
+      for (const [key, mr] of mrs) mrs.set(key, { ...mr, roles: sources.get(key)?.roles || [] });
+      const associated = [...mrs].filter(([key]) => sources.has(key) || followed.has(key)).map(([, mr]) => mr);
+      const mrIndex = this.buildMrIndex(associated);
       const linked = new Set();
       const entries = [];
       for (const [key, issue] of issues) {
-        const matches = new Map(this.mrsFor(issue).map((mr) => {
-          const mrKey = refKey(mrRef(mr));
-          return [mrKey, mrs.get(mrKey) || mr];
-        }));
+        const matches = new Map(this.mrsFor(issue, mrIndex).map((mr) => [refKey(mrRef(mr)), mr]));
         const related = this.wbRelations(key);
-        if (related.mr) matches.set(refKey(mrRef(related.mr)), related.mr);
+        if (related.mr) {
+          const mrKey = refKey(mrRef(related.mr));
+          matches.set(mrKey, mrs.get(mrKey) || related.mr);
+        }
         for (const mrKey of matches.keys()) linked.add(mrKey);
         const associatedFollow = [...matches.keys()].some((mrKey) => followed.has(mrKey));
         entries.push(workbenchEntry(issue, [...matches.values()], related, {
@@ -352,7 +427,7 @@ function workbench() {
         }));
       }
       for (const [key, mr] of mrs) {
-        const inQueue = !linked.has(key) && (followed.has(key) || (mr.state === 'opened' && authored.has(key)));
+        const inQueue = !linked.has(key) && (followed.has(key) || (mr.state === 'opened' && sources.has(key)));
         if (inQueue || key === wb.selected) {
           entries.push(workbenchEntry(null, [mr], this.wbRelations(key), { mine: false, followed: followed.has(key), inQueue }));
         }
@@ -375,7 +450,8 @@ function workbench() {
       const visible = entries.filter((entry) => entry.inQueue
         && (wb.scope === 'all' || (wb.scope === 'mine' ? entry.mine : entry.followed))
         && (!wb.project || wb.project === entry.projectKey)
-        && (!wb.version || wb.version === entry.versionKey));
+        && (!wb.version || wb.version === entry.versionKey)
+        && (!wb.role || entry.roles.includes(wb.role)));
       wb.entries = entries;
       wb.visible = visible;
       wb.active = wb.selected ? entries.find((entry) => entry.key === wb.selected) || null
@@ -515,6 +591,7 @@ function workbench() {
         if (force) query.set('force', '1');
         const data = await this.api('/api/workbench/discussions?' + query);
         wb.discussions[key] = data.discussions;
+        wb.lastComments[key] = data.lastComment || null;
       } catch (err) {
         wb.discussionErrors[key] = err.message;
       } finally {
@@ -545,7 +622,7 @@ function workbench() {
       const name = wb.viewName.trim();
       if (!name) return;
       const existing = wb.state.views.find((view) => view.name === name);
-      const view = { id: existing?.id || String(Date.now()), name, scope: wb.scope, project: wb.project, version: wb.version };
+      const view = { id: existing?.id || String(Date.now()), name, scope: wb.scope, project: wb.project, version: wb.version, role: wb.role };
       wb.state.views = [...wb.state.views.filter((item) => item.id !== view.id), view];
       wb.viewId = view.id;
       wb.viewName = '';
@@ -560,11 +637,13 @@ function workbench() {
       wb.scope = view.scope;
       wb.project = view.project;
       wb.version = view.version;
+      wb.role = view.role || '';
       wb.selected = '';
       wb.tag = '';
     },
     get wbSnapshotKey() {
-      return JSON.stringify([this.wb.scope, this.wb.project, this.wb.version]);
+      const { scope, project, version, role } = this.wb;
+      return JSON.stringify(role ? [scope, project, version, role] : [scope, project, version]);
     },
     get wbBaseline() { return this.wb.state.snapshots[this.wbSnapshotKey]; },
     get wbSnapshotChanges() {
@@ -642,7 +721,7 @@ function workbench() {
       const records = new Map();
       for (const issue of [...this.wb.mine, ...this.wb.recent, ...Object.values(this.overview?.grouped || {}).flatMap((s) => Object.values(s).flat()),
         ...(this.recent?.issues || [])]) records.set(refKey(issueRef(issue)), { ref: issueRef(issue), item: issue });
-      for (const mr of this.mrs) records.set(refKey(mrRef(mr)), { ref: mrRef(mr), item: mr });
+      for (const { mr } of this.workbenchMrSources().values()) records.set(refKey(mrRef(mr)), { ref: mrRef(mr), item: mr });
       for (const [key, item] of Object.entries(this.wb.items)) {
         records.set(key, { ref: key.startsWith('issue:') ? issueRef(item) : mrRef(item), item });
       }

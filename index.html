@@ -8,643 +8,19 @@
 <script>
   if (location.protocol === 'file:') document.documentElement.classList.add('local-file');
 </script>
+<link rel="stylesheet" href="./board.css">
 <link rel="stylesheet" href="./workbench.css">
 <script defer src="./workbench.js"></script>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1318'/%3E%3Crect x='1' y='1' width='30' height='30' rx='6' fill='none' stroke='%23e8a848' stroke-opacity='0.55'/%3E%3Ctext x='16' y='21' font-family='Menlo,monospace' font-size='12' font-weight='700' fill='%23e8a848' text-anchor='middle'%3ERB%3C/text%3E%3C/svg%3E">
-<!-- Alpine.js 轻量响应式框架 + collapse 插件（注意顺序：插件先于核心） -->
-<script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/collapse@3.x.x/dist/cdn.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
-<style>
-  /* ══════════════════════════════════════════════════════════
-     设计系统：深墨底 · 琥珀主色 · 青色 MR 流 · mono 数据账本
-     颜色只承载语义（状态/优先级/MR），不做装饰
-     ══════════════════════════════════════════════════════════ */
-  :root {
-    --bg: #0f1318;
-    --surface: #151b22;
-    --surface-2: #1a212b;
-    --surface-3: #202936;
-    --line: #242d38;
-    --line-soft: #1d242e;
-    --text: #e9edf3;
-    --dim: #9aa5b1;
-    --mute: #75808d;
-    --accent: #e8a848;          /* 琥珀：品牌 / 强调 */
-    --accent-strong: #f2bd6b;
-    --accent-soft: rgba(232,168,72,0.12);
-    --teal: #4fc0ae;            /* 青：MR / 流动状态 */
-    --teal-soft: rgba(79,192,174,0.13);
-    /* 状态 */
-    --st-new: #8a94a2;
-    --st-progress: #6aa4f8;
-    --st-reopen: #e5534b;
-    --st-feedback: #d9a94e;
-    --st-resolved: #57ab5a;
-    --st-hold: #b083f0;
-    --st-closed: #545d68;
-    --st-testable: #4cc3e0;
-    --st-mergeable: #43c59e;
-    --st-verified: #8dd69f;
-    --st-rejected: #b3594c;
-    --st-worksforme: #8a93a0;
-    --st-bizjudge: #caa16e;
-    --st-duplicated: #7e8ba3;
-    --st-accepted: #6d87b8;
-    --st-released: #4a9e50;
-    /* 优先级 */
-    --pri-low: #7d8590;
-    --pri-normal: #6aa4f8;
-    --pri-high: #d9a94e;
-    --pri-urgent: #e5534b;
-    --pri-immediate: #db6cb2;
-    /* 语义红/绿（CI、冲突） */
-    --ok: #57ab5a;
-    --ok-soft: rgba(87,171,90,0.13);
-    --bad: #e5534b;
-    --bad-soft: rgba(229,83,75,0.12);
-    --mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-    --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-    --radius: 9px;
-    --shadow-sm: 0 1px 2px rgba(0,0,0,0.3);
-    --shadow-md: 0 6px 18px rgba(0,0,0,0.32);
-    --shadow-lg: 0 12px 32px rgba(0,0,0,0.42);
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  [x-cloak] { display: none !important; }
-  html { scroll-behavior: smooth; overflow-x: clip; }
-  body {
-    font-family: var(--sans);
-    background:
-      radial-gradient(1100px 500px at 85% -10%, rgba(232,168,72,0.045), transparent 60%),
-      radial-gradient(900px 420px at 8% -6%, rgba(79,192,174,0.04), transparent 55%),
-      var(--bg);
-    background-attachment: fixed;
-    color: var(--text);
-    min-height: 100vh;
-    font-size: 14px;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
-  ::selection { background: rgba(232,168,72,0.28); }
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 6px; border: 2px solid var(--bg); }
-  ::-webkit-scrollbar-track { background: transparent; }
-  button, input, select { font: inherit; color: inherit; }
-  button { -webkit-tap-highlight-color: transparent; }
-  /* 隐藏 search 输入框原生清除按钮（与自定义 ✕ 重复，触屏易误触） */
-  input[type="search"]::-webkit-search-cancel-button,
-  input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-  .num { font-variant-numeric: tabular-nums; }
-  .mono { font-family: var(--mono); }
-
-  .container { max-width: 1680px; margin: 0 auto; padding: 0 32px; }
-  .local-file-help { display: none; }
-  .local-file .header, .local-file .container { display: none; }
-  .local-file .local-file-help {
-    display: block; max-width: 520px; margin: 12vh auto 0; padding: 24px;
-  }
-  .local-file-help h1 { margin-bottom: 12px; font-size: 22px; }
-  .local-file-help p + p { margin-top: 10px; }
-  .local-file-help a { color: var(--accent-strong); }
-
-  /* ── 图标 ── */
-  .ic { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
-  .ic-s { width: 11px; height: 11px; }
-  .ic-warn { color: var(--bad); }
-  .ic-chat { color: var(--pri-high); }
-
-  /* ════════════ 顶部栏 ════════════ */
-  .header {
-    position: sticky; top: 0; z-index: 50;
-    background: rgba(15,19,24,0.88);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border-bottom: 1px solid var(--line-soft);
-  }
-  .header-inner {
-    max-width: 1680px; margin: 0 auto; min-height: 64px; padding: 10px 32px;
-    display: grid; grid-template-columns: minmax(240px, 1fr) auto minmax(240px, 1fr);
-    align-items: center; gap: 20px;
-  }
-  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-  .brand-mark {
-    width: 34px; height: 34px; display: grid; place-items: center; flex-shrink: 0;
-    border: 1px solid rgba(232,168,72,0.4); border-radius: 8px;
-    background: var(--accent-soft); color: var(--accent-strong);
-    font: 700 11px/1 var(--mono); letter-spacing: 0.5px;
-  }
-  .brand-copy { min-width: 0; }
-  .brand h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.2px; white-space: nowrap; }
-  .brand h1 span { color: var(--mute); font-weight: 400; font-size: 12.5px; margin-left: 7px; }
-  .brand-subtitle { margin-top: 2px; color: var(--mute); font-size: 11px; letter-spacing: 0.05em; }
-
-  .tabs {
-    display: flex; gap: 3px; padding: 3px;
-    background: var(--surface); border: 1px solid var(--line-soft); border-radius: 9px;
-  }
-  .tab {
-    display: inline-flex; align-items: center; gap: 6px;
-    min-height: 32px; padding: 6px 14px; border: 0; border-radius: 6px;
-    background: none; cursor: pointer; color: var(--dim); font-size: 12.5px; font-weight: 550;
-    transition: color 0.15s, background 0.15s;
-  }
-  .tab .ic { width: 13px; height: 13px; }
-  .tab.active { background: var(--accent); color: #211708; }
-  .tab:hover:not(.active) { color: var(--text); background: rgba(255,255,255,0.05); }
-
-  .controls { justify-self: end; display: flex; align-items: center; gap: 8px; }
-  .select-wrap {
-    display: inline-flex; align-items: center; gap: 8px; min-height: 34px;
-    padding-left: 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
-  }
-  .select-wrap label { color: var(--mute); font-size: 11.5px; user-select: none; }
-  .select-wrap select {
-    appearance: none; border: 0; background: transparent; cursor: pointer;
-    min-height: 32px; padding: 4px 26px 4px 2px; font-size: 12.5px; color: var(--text);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%239aa5b1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M3 4.8 6 8l3-3.2'/%3E%3C/svg%3E");
-    background-repeat: no-repeat; background-position: right 8px center;
-  }
-  .select-wrap select:focus { outline: none; }
-  .select-wrap:focus-within { border-color: var(--accent); }
-  .icon-btn {
-    width: 34px; height: 34px; display: inline-grid; place-items: center; padding: 0;
-    border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
-    color: var(--dim); cursor: pointer;
-    transition: color 0.15s, border-color 0.15s, background 0.15s;
-  }
-  .icon-btn:hover { color: var(--accent-strong); border-color: rgba(232,168,72,0.55); background: var(--accent-soft); }
-  .icon-btn:disabled { opacity: 0.45; cursor: wait; }
-  .icon-btn .ic.spin { animation: spin 0.9s linear infinite; }
-  .ic.spin { animation: spin 0.9s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  /* ════════════ 统计条 ════════════ */
-  .stats-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: stretch; padding: 22px 0 16px; }
-  .stat-hero {
-    display: flex; flex-direction: column; justify-content: center; min-width: 150px;
-    padding: 12px 18px; border: 1px solid rgba(232,168,72,0.32); border-radius: var(--radius);
-    background: linear-gradient(160deg, rgba(232,168,72,0.10), rgba(232,168,72,0.02));
-  }
-  .stat-hero .num { font-family: var(--mono); font-size: 30px; font-weight: 700; line-height: 1.05; color: var(--accent-strong); }
-  .stat-hero .label { margin-top: 4px; font-size: 11px; color: var(--dim); letter-spacing: 0.04em; }
-  .stat-group { display: flex; gap: 6px; flex-wrap: wrap; align-content: center; }
-  .stat-chip {
-    display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 7px 11px;
-    border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface);
-    font-size: 12px; color: var(--dim); cursor: pointer;
-    transition: border-color 0.15s;
-  }
-  .stat-chip:hover { border-color: var(--line); color: var(--text); }
-  .stat-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
-  .stat-chip b { color: var(--text); font-weight: 600; }
-  .stat-chip .num { font-family: var(--mono); color: var(--text); font-weight: 600; }
-  .stat-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--st-new)); flex-shrink: 0; }
-  .stat-side { margin-left: auto; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 4px; }
-  .stat-chip .ic { width: 13px; height: 13px; }
-  .sync-note { color: var(--mute); font-size: 11px; font-family: var(--mono); white-space: nowrap; }
-
-  /* ── MR 不可用提示 ── */
-  .mr-warn {
-    display: flex; align-items: center; gap: 10px; margin: 4px 0 14px;
-    padding: 9px 13px; border: 1px solid rgba(217,169,78,0.4); border-radius: 8px;
-    background: rgba(217,169,78,0.07); color: var(--dim); font-size: 12px;
-  }
-  .mr-warn .ic { color: var(--pri-high); }
-  .mr-warn p { flex: 1; min-width: 0; word-break: break-word; }
-  .mr-warn button {
-    flex-shrink: 0; padding: 4px 10px; border: 1px solid rgba(217,169,78,0.5); border-radius: 6px;
-    background: transparent; color: var(--pri-high); font-size: 11.5px; cursor: pointer;
-  }
-  .mr-warn button:hover { background: rgba(217,169,78,0.12); }
-
-  /* ════════════ 工具栏 ════════════ */
-  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-height: 62px; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
-  .search-box { position: relative; flex: 1; min-width: 220px; max-width: 380px; }
-  .search-box .ic { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
-  .search-box input {
-    width: 100%; height: 36px; padding: 8px 32px; border: 1px solid var(--line); border-radius: 8px;
-    background: var(--surface); color: var(--text); font-size: 13px;
-    transition: border-color 0.15s, box-shadow 0.15s;
-  }
-  .search-box input::placeholder { color: var(--mute); }
-  .search-box input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .clear-search {
-    position: absolute; top: 50%; right: 7px; width: 22px; height: 22px; transform: translateY(-50%);
-    display: grid; place-items: center; border: 0; border-radius: 5px;
-    background: transparent; color: var(--mute); cursor: pointer; font-size: 15px; line-height: 1;
-  }
-  .clear-search:hover { color: var(--text); background: var(--surface-3); }
-  .filter-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .filter-label { color: var(--mute); font-size: 11px; white-space: nowrap; }
-  .filter-chips { display: flex; gap: 5px; flex-wrap: wrap; }
-  .toolbar-select { min-width: 0; }
-  .toolbar-select select { max-width: min(44vw, 220px); }
-  .filter-chip {
-    min-height: 30px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px;
-    background: transparent; color: var(--dim); font-size: 11.5px; cursor: pointer;
-    transition: all 0.15s; user-select: none;
-  }
-  .filter-chip:hover { border-color: var(--accent); color: var(--text); }
-  .filter-chip.active { border-color: rgba(232,168,72,0.6); background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
-  .toolbar-meta { margin-left: auto; color: var(--mute); font-size: 11px; font-family: var(--mono); white-space: nowrap; }
-  .toolbar-meta b { color: var(--dim); font-weight: 500; }
-
-  /* ════════════ 版本区块 ════════════ */
-  .main { padding: 6px 0 56px; }
-  .version-block { border-bottom: 1px solid var(--line-soft); }
-  .version-block:last-child { border-bottom: 0; }
-  .version-head {
-    width: 100%; display: flex; align-items: center; gap: 10px;
-    padding: 20px 0 13px; border: 0; background: transparent; color: var(--text);
-    text-align: left; cursor: pointer; user-select: none;
-  }
-  .version-head:hover .v-name { color: var(--accent-strong); }
-  .version-head .chev { color: var(--mute); font-size: 11px; transition: transform 0.18s; }
-  .version-head.collapsed .chev { transform: rotate(-90deg); }
-  .v-name {
-    font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: 0.01em;
-    padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
-    color: var(--dim); transition: color 0.15s, border-color 0.15s;
-    max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .v-count { flex-shrink: 0; font-family: var(--mono); font-size: 11px; color: var(--mute); }
-  .v-count b { color: var(--dim); font-weight: 600; }
-  .version-body { padding: 6px 0 26px; }
-
-  /* ── 状态列 ── */
-  /* 折叠态与展开态共用同一栅格位、同一列头行高、同一边距；stretch 让分隔线贯穿整行 */
-  .status-cols { display: flex; flex-wrap: wrap; align-items: stretch; gap: 18px; }
-  .status-col { flex: 1 1 240px; min-width: 0; padding-left: 15px; border-left: 1px solid var(--line-soft); }
-  /* :first-of-type 而非 :first-child——Alpine 的 template 元素会插在列前 */
-  .status-col:first-of-type { padding-left: 0; border-left: 0; }
-  .status-col-head {
-    width: 100%; display: flex; align-items: center; gap: 8px;
-    min-height: 36px;
-    margin-bottom: 10px; padding: 0; border: 0; background: transparent; cursor: pointer;
-    color: var(--dim); text-align: left; font-size: 11px; font-weight: 700;
-    letter-spacing: 0.04em;
-    transition: color 0.15s;
-  }
-  .status-col-head:hover { color: var(--text); }
-  .status-col-head .badge {
-    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
-    padding: 2px 7px; border-radius: 6px;
-    font-family: var(--mono); font-size: 10.5px; font-weight: 700;
-    color: var(--c, var(--st-new));
-    background: color-mix(in srgb, var(--c, var(--st-new)) 13%, transparent);
-    border: 1px solid color-mix(in srgb, var(--c, var(--st-new)) 32%, transparent);
-  }
-  .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c, var(--st-new)); flex-shrink: 0; }
-  .status-col-head .col-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .column-chevron { color: var(--mute); font-size: 11px; transition: transform 0.18s; }
-  .status-col.is-collapsed .status-col-head {
-    padding: 0 10px;
-    border: 1px solid var(--line-soft);
-    border-radius: 7px; background: var(--surface); letter-spacing: 0.02em; font-size: 11.5px; font-weight: 600;
-  }
-  .status-col.is-collapsed .status-col-head:hover { border-color: var(--line); background: var(--surface-2); color: var(--text); }
-  .status-col.is-collapsed .column-chevron { transform: rotate(-90deg); }
-  .status-col-body { min-width: 0; }
-
-  /* ════════════ issue 卡片（中性卡片，状态由所在列表达——参考 Linear/GitHub Projects）════════════ */
-  .issue-card {
-    position: relative;
-    padding: 12px 14px; margin-bottom: 8px;
-    border: 1px solid var(--line-soft);
-    border-radius: var(--radius); background: var(--surface);
-    cursor: pointer;
-    transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-  }
-  .issue-card:hover {
-    transform: translateY(-1px);
-    border-color: var(--line);
-    background: var(--surface-2); box-shadow: var(--shadow-md);
-  }
-  .issue-top { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
-  .tracker-tag {
-    display: inline-flex; align-items: center; gap: 4px;
-    font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 5px; letter-spacing: 0.02em;
-  }
-  .tracker-tag .ic { width: 11px; height: 11px; }
-  .t-bug { background: var(--bad-soft); color: #f08a83; }
-  .t-task { background: rgba(106,164,248,0.12); color: #8db8f9; }
-  .t-feature { background: rgba(176,131,240,0.13); color: #c6a4f5; }
-  .t-patch { background: var(--ok-soft); color: #7ec480; }
-  .issue-id {
-    margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--mute);
-    text-decoration: none; padding: 2px 4px; border-radius: 4px;
-  }
-  .issue-id:hover { color: var(--accent-strong); background: var(--accent-soft); }
-  .issue-subject { font-size: 13px; line-height: 1.55; color: var(--text); word-break: break-word; }
-  .project-label {
-    min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    color: var(--dim); font-size: 11px;
-  }
-  .issue-project { display: block; margin-top: 4px; }
-  .issue-meta {
-    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-    margin-top: 9px; font-size: 11px; color: var(--mute);
-  }
-  .issue-meta .due { display: inline-flex; align-items: center; gap: 4px; }
-  .issue-meta .due .ic { width: 11px; height: 11px; }
-  .prio { font-weight: 600; font-size: 11px; }
-
-  /* ════════════ 状态色映射（状态名 class → --c，统计点/列头角标/卡片边条共用）════════════ */
-  .st-New { --c: var(--st-new); }
-  .st-In-Progress, .st-In_Progress { --c: var(--st-progress); }
-  .st-Reopened { --c: var(--st-reopen); }
-  .st-Feedback { --c: var(--st-feedback); }
-  .st-On-Hold, .st-On_Hold { --c: var(--st-hold); }
-  .st-Resolved { --c: var(--st-resolved); }
-  .st-Verified { --c: var(--st-verified); }
-  .st-Rejected { --c: var(--st-rejected); }
-  .st-Closed { --c: var(--st-closed); }
-  .st-Testable { --c: var(--st-testable); }
-  .st-Mergeable { --c: var(--st-mergeable); }
-  .st-Worksforme { --c: var(--st-worksforme); }
-  .st-Business-Judgement { --c: var(--st-bizjudge); }
-  .st-Duplicated { --c: var(--st-duplicated); }
-  .st-Accepted_unscheduled { --c: var(--st-accepted); }
-  .st-Accepted_scheduled { --c: var(--st-accepted); }
-  .st-Released { --c: var(--st-released); }
-  .prio-Low { color: var(--pri-low); }
-  .prio-Normal { color: var(--pri-normal); }
-  .prio-High { color: var(--pri-high); }
-  .prio-Urgent { color: var(--pri-urgent); }
-  .prio-Immediate { color: var(--pri-immediate); }
-  .due-overdue { color: var(--pri-urgent); font-weight: 600; }
-  .due-soon { color: var(--pri-high); }
-  .done-num { margin-left: auto; font-family: var(--mono); color: var(--dim); }
-  .progress { margin-top: 9px; height: 3px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
-  .progress i { display: block; height: 100%; border-radius: 2px; background: var(--st-progress); transition: width 0.3s; }
-  .progress i.done { background: var(--st-resolved); }
-
-  /* ════════════ MR 徽标（merge token）════════════ */
-  .mr-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  .mr-chip {
-    display: inline-flex; align-items: stretch;
-    border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2);
-    overflow: hidden; transition: border-color 0.15s;
-  }
-  .mr-main {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 3px 8px; border: 0; background: transparent; cursor: pointer;
-    font-family: var(--mono); font-size: 11px; color: var(--dim);
-    transition: color 0.15s, background 0.15s;
-  }
-  .mr-main:hover { background: rgba(255,255,255,0.04); }
-  .mr-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-  .mr-state { font-family: var(--sans); font-size: 10.5px; opacity: 0.85; }
-  .mr-chip.mr-open { border-color: rgba(79,192,174,0.4); }
-  .mr-chip.mr-open .mr-main { color: var(--teal); }
-  .mr-chip.mr-open .mr-main:hover { background: var(--teal-soft); }
-  .mr-chip.mr-draft { border-style: dashed; }
-  .mr-chip.mr-draft .mr-main { color: var(--mute); }
-  .mr-chip.mr-merged { border-color: rgba(87,171,90,0.45); background: var(--ok-soft); }
-  .mr-chip.mr-merged .mr-main { color: #7ec480; }
-  .mr-chip.mr-closed { opacity: 0.75; }
-  .mr-chip.mr-closed .mr-main { color: var(--mute); text-decoration: line-through; text-decoration-color: rgba(102,113,126,0.6); }
-  .mr-chip.mr-closed .mr-state { text-decoration: line-through; }
-  .mr-chip.mr-locked { border-color: rgba(217,169,78,0.4); }
-  .mr-chip.mr-locked .mr-main { color: var(--pri-high); }
-  button.mr-chip.mr-more {
-    display: inline-flex; align-items: center; padding: 3px 9px;
-    background: transparent; cursor: pointer;
-    font-family: var(--mono); font-size: 11px; color: var(--mute);
-    transition: color 0.15s, border-color 0.15s;
-  }
-  button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
-  .mr-chip.has-discussions { border-color: rgba(217,169,78,0.55); }
-  .mr-chip.has-conflict { border-color: rgba(229,83,75,0.55); }
-  .ci-btn {
-    display: inline-flex; align-items: center; gap: 3px; min-width: 27px; padding: 3px 7px;
-    border: 0; border-left: 1px solid var(--line); background: transparent;
-    font-family: var(--mono); font-size: 10px; color: var(--mute); cursor: pointer;
-    transition: color 0.15s, background 0.15s;
-  }
-  .ci-btn:hover { color: var(--accent-strong); background: var(--accent-soft); }
-  .ci-btn.ci-passed { color: var(--ok); }
-  .ci-btn.ci-failed { color: var(--bad); }
-  .ci-btn.ci-running { color: var(--pri-high); }
-  .ci-btn.ci-running .ic { animation: spin 1.1s linear infinite; }
-  .ci-btn .ic { width: 12px; height: 12px; }
-
-  /* ════════════ 近期动态 ════════════ */
-  .tl-block { border: 1px solid var(--line-soft); border-radius: 12px; background: var(--surface); overflow: hidden; margin-top: 18px; }
-  .tl-head {
-    display: flex; align-items: center; gap: 10px; padding: 14px 18px;
-    border-bottom: 1px solid var(--line-soft); background: var(--surface-2);
-  }
-  .tl-head h2 { font-size: 13.5px; font-weight: 600; }
-  .tl-head .count { font-family: var(--mono); font-size: 11px; color: var(--mute); }
-  .tl-head .sync-note { margin-left: auto; }
-  .tl-day { padding: 9px 18px; border-block: 1px solid var(--line-soft); color: var(--dim); font-size: 11.5px; }
-  .tl-day-group:first-of-type .tl-day { border-top: 0; }
-  .tl-row {
-    display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 11px 18px;
-    border-bottom: 1px solid var(--line-soft); cursor: pointer;
-    transition: background 0.15s;
-  }
-  .tl-row:hover { background: var(--surface-2); }
-  .tl-row:last-child { border-bottom: 0; }
-  .tl-date { font-family: var(--mono); font-size: 11.5px; color: var(--mute); flex-shrink: 0; }
-  .tl-project { max-width: min(23vw, 140px); }
-  .tl-id { font-family: var(--mono); font-size: 11.5px; color: var(--accent-strong); flex-shrink: 0; }
-  .tl-subject { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tl-mrs { display: inline-flex; gap: 5px; flex-shrink: 0; }
-  .mr-mini {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 7px; border: 1px solid var(--line); border-radius: 5px;
-    background: transparent; font-family: var(--mono); font-size: 10.5px; color: var(--dim);
-    cursor: pointer; transition: all 0.15s;
-  }
-  .mr-mini:hover { border-color: var(--teal); color: var(--teal); }
-  .mr-mini .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-  .mr-mini.s-open { color: var(--teal); border-color: rgba(79,192,174,0.35); }
-  .mr-mini.s-draft { color: var(--mute); border-style: dashed; }
-  .mr-mini.s-merged { color: #7ec480; border-color: rgba(87,171,90,0.4); }
-  .mr-mini.s-closed { color: var(--mute); }
-  .mr-mini.s-discuss { color: var(--pri-high); border-color: rgba(217,169,78,0.5); }
-  .mr-mini.s-conflict { color: var(--bad); border-color: rgba(229,83,75,0.5); }
-  .tl-status { font-size: 11px; color: var(--c, var(--dim)); flex-shrink: 0; }
-
-  /* ════════════ 状态提示 ════════════ */
-  .state-msg { text-align: center; padding: 84px 20px; }
-  .state-msg .ic { width: 30px; height: 30px; color: var(--mute); opacity: 0.7; margin-bottom: 12px; }
-  .state-title { display: block; color: var(--text); font-size: 14px; font-weight: 600; }
-  .state-detail { display: block; margin-top: 5px; color: var(--mute); font-size: 12px; }
-
-  .skeleton-card {
-    height: 92px; margin-bottom: 8px; border-radius: var(--radius);
-    border: 1px solid var(--line-soft);
-    background: linear-gradient(90deg, var(--surface) 25%, var(--surface-3) 50%, var(--surface) 75%);
-    background-size: 200% 100%; animation: shimmer 1.4s infinite;
-  }
-  .skeleton-card::after {
-    content: ''; display: block; height: 10px; width: 42%; margin: 22px 0 0 16px;
-    border-radius: 5px; background: rgba(255,255,255,0.045);
-  }
-  @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-
-  .err-box {
-    display: flex; align-items: flex-start; gap: 11px; margin: 22px 0 0;
-    padding: 13px 15px; border: 1px solid rgba(229,83,75,0.45); border-radius: 9px;
-    background: var(--bad-soft); color: #f08a83;
-  }
-  .err-box .ic { margin-top: 2px; }
-  .err-copy { flex: 1; min-width: 0; }
-  .err-copy strong { display: block; font-size: 12.5px; }
-  .err-copy p { margin-top: 3px; color: var(--dim); font-size: 12px; word-break: break-word; font-family: var(--mono); }
-  .retry-btn {
-    flex-shrink: 0; padding: 5px 10px; border: 1px solid rgba(229,83,75,0.5); border-radius: 6px;
-    background: transparent; color: #f08a83; font-size: 11.5px; cursor: pointer;
-  }
-  .retry-btn:hover { background: rgba(229,83,75,0.12); }
-
-  .footer {
-    border-top: 1px solid var(--line-soft); padding: 16px 0 26px;
-    display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
-    color: var(--mute); font-size: 11px; font-family: var(--mono);
-  }
-  .footer .dot-sep::before { content: '·'; margin: 0 6px; color: var(--line); }
-
-  .sr-only {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
-  }
-
-  /* ════════════ CI 详情弹窗 ════════════ */
-  .modal-overlay {
-    position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-    background: rgba(5,8,11,0.62); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
-    padding: 18px;
-  }
-  .modal {
-    width: min(560px, 100%); max-height: 82vh; overflow: auto;
-    background: var(--surface-2); border: 1px solid var(--line);
-    border-radius: 14px; box-shadow: var(--shadow-lg); padding: 18px 20px 4px;
-  }
-  .modal-head { display: flex; align-items: center; gap: 10px; }
-  .modal-head .ic { color: var(--teal); }
-  .modal-title { flex: 1; font-size: 14px; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ci-pill {
-    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
-    padding: 3px 10px; border: 1px solid var(--line); border-radius: 12px;
-    font-size: 11.5px; color: var(--dim);
-  }
-  .ci-pill.ci-passed { color: var(--ok); border-color: rgba(87,171,90,0.5); background: var(--ok-soft); }
-  .ci-pill.ci-failed { color: var(--bad); border-color: rgba(229,83,75,0.5); background: var(--bad-soft); }
-  .ci-pill.ci-running { color: var(--pri-high); border-color: rgba(217,169,78,0.5); }
-  .ci-pill.ci-loading { color: var(--dim); }
-  .ci-pill .ic { width: 11px; height: 11px; }
-  .modal-close {
-    flex-shrink: 0; width: 34px; height: 34px; display: grid; place-items: center;
-    border: 0; border-radius: 8px; background: transparent; color: var(--mute);
-    font-size: 24px; line-height: 1; cursor: pointer;
-  }
-  .modal-close:hover { color: var(--text); background: var(--surface-3); }
-  .modal-meta {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px 16px;
-    margin: 14px 0 12px; padding: 12px 14px;
-    border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface);
-  }
-  .mm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .mm-k { font-size: 10.5px; color: var(--mute); letter-spacing: 0.04em; }
-  .mm-v { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .modal-jobs { display: flex; flex-direction: column; gap: 4px; }
-  .job-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 4px 0 7px; font-size: 12px; }
-  .job-summary .filter-chip { margin-left: auto; }
-  .job-failed-count, .job-reason { color: var(--bad); }
-  .job-running-count { color: var(--pri-high); }
-  .job-row {
-    display: flex; align-items: center; gap: 9px; padding: 7px 10px;
-    border: 1px solid var(--line-soft); border-radius: 8px;
-    text-decoration: none; color: var(--dim); font-size: 12px;
-    transition: border-color 0.15s, background 0.15s, color 0.15s;
-  }
-  .job-row:hover { background: var(--surface); border-color: var(--line); color: var(--text); }
-  .job-row.job-ok .ic { color: var(--ok); }
-  .job-row.job-fail { border-color: rgba(229,83,75,0.38); }
-  .job-row.job-fail .ic { color: var(--bad); }
-  .job-row.job-run .ic { color: var(--pri-high); }
-  .job-stage { font-size: 10.5px; color: var(--mute); min-width: 64px; flex-shrink: 0; }
-  .job-details { flex: 1; min-width: 0; }
-  .job-name, .job-reason { display: block; overflow-wrap: anywhere; }
-  .job-name { color: var(--text); }
-  .job-reason { margin-top: 3px; font-size: 11px; }
-  .job-dur { font-size: 11px; color: var(--mute); flex-shrink: 0; }
-  .jobs-empty {
-    padding: 26px 0; display: flex; justify-content: center; align-items: center; gap: 8px;
-    color: var(--mute); font-size: 12.5px; text-align: center;
-  }
-  .modal-foot {
-    display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px;
-    position: sticky; bottom: 0; padding: 12px 0;
-    background: var(--surface-2);
-  }
-  .mm-btn {
-    display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px;
-    border: 1px solid var(--line); border-radius: 8px; background: transparent;
-    color: var(--dim); font-size: 12px; cursor: pointer; text-decoration: none;
-    transition: color 0.15s, border-color 0.15s, background 0.15s;
-  }
-  .mm-btn:hover { color: var(--text); border-color: var(--accent); }
-  .mm-btn.primary { border-color: rgba(79,192,174,0.5); color: var(--teal); }
-  .mm-btn.primary:hover { background: var(--teal-soft); }
-  .mm-btn:disabled { opacity: 0.5; cursor: wait; }
-
-  /* ════════════ 响应式 ════════════ */
-  @media (max-width: 980px) {
-    .header-inner { grid-template-columns: minmax(0, 1fr) auto; }
-    .tabs { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
-    .controls { grid-column: 2; grid-row: 1; }
-    .stat-side { margin-left: 0; align-items: flex-start; }
-  }
-  @media (max-width: 700px) {
-    .container { padding: 0 16px; }
-    .header-inner { padding: 8px 16px; gap: 10px; min-height: 56px; }
-    .brand h1 { font-size: 15px; }
-    .brand h1 span { display: none; }
-    .brand-subtitle { display: none; }
-    .select-wrap label { display: none; }
-    .select-wrap { padding-left: 0; min-height: 40px; height: 40px; }
-    /* iOS Safari 的 select 文字垂直位置不受元素高度控制，line-height 钉死 + 左内边距让文字在按钮内居中 */
-    .select-wrap select { height: 40px; line-height: 40px; font-size: 13px; padding: 0 26px 0 12px; }
-    .icon-btn { width: 40px; height: 40px; }
-    .tab { min-height: 40px; padding: 8px 16px; font-size: 13px; }
-    .toolbar { align-items: stretch; }
-    /* 触屏热区加大到 38-42px；输入框 16px 防 iOS 聚焦自动缩放 */
-    .search-box { width: 100%; max-width: none; }
-    .search-box input { height: 42px; font-size: 16px; }
-    .clear-search { width: 32px; height: 32px; font-size: 20px; }
-    .filter-group { width: 100%; flex-direction: column; align-items: flex-start; gap: 6px; }
-    .filter-chips { flex: 1; }
-    .filter-chip { min-height: 38px; padding: 8px 13px; font-size: 12px; }
-    .toolbar-meta { width: 100%; margin-left: 0; }
-    .stat-chip { min-height: 40px; }
-    .status-col-head { min-height: 44px; }
-    /* 折叠 pill 去掉左内边距，badge 与展开列头左缘对齐（1px 边框差不可见） */
-    .status-col.is-collapsed .status-col-head { padding-left: 0; padding-right: 10px; }
-    .mr-main { padding: 5px 10px; }
-    .ci-btn { min-width: 34px; min-height: 30px; }
-    .mr-mini { padding: 4px 9px; }
-    .mm-btn { min-height: 40px; padding: 10px 16px; }
-    .footer .m-hide { display: none; }
-    .status-cols { display: grid; grid-template-columns: 1fr; }
-    .status-col { padding-left: 0; border-left: 0; }
-    .tl-row { flex-wrap: wrap; gap: 7px 10px; }
-    .tl-head { flex-wrap: wrap; }
-    .tl-project { max-width: min(38vw, 180px); }
-    .tl-subject { order: 3; flex-basis: 100%; white-space: normal; }
-    .job-stage { min-width: 0; max-width: 24%; overflow-wrap: anywhere; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
-  }
-</style>
+<script defer src="./board.js"></script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c1015'/%3E%3Crect x='1' y='1' width='30' height='30' rx='6' fill='none' stroke='%23e8a848' stroke-opacity='0.55'/%3E%3Ctext x='16' y='21' font-family='Menlo,monospace' font-size='12' font-weight='700' fill='%23e8a848' text-anchor='middle'%3ERB%3C/text%3E%3C/svg%3E">
+<!-- Alpine.js 轻量响应式框架 + collapse 插件（本地化 3.14.9，注意顺序：插件先于核心） -->
+<script defer src="./vendor/alpine-collapse.min.js"></script>
+<script defer src="./vendor/alpine.min.js"></script>
 </head>
-<body x-data="dashboard()" x-effect="updateDashboardProjection()" @keydown.window="globalKeys($event)">
+<body x-data="dashboard()" x-effect="updateDashboardProjection()"
+      @keydown.window="globalKeys($event)"
+      @click.window="if (openMenu && !$event.target.closest('.dd')) closeMenu()"
+      @resize.window="syncAllTrackFades()">
 
 <main class="local-file-help">
   <h1>请通过本地服务打开看板</h1>
@@ -655,6 +31,7 @@
 
 <!-- ══ SVG 图标库（内联 sprite，零依赖）══ -->
 <svg style="display:none" aria-hidden="true">
+  <symbol id="i-workbench" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16M9.5 11h11"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3.8 8.7A9 9 0 1 1 3 12"/><path d="M3 3.5v5.2h5.2"/><path d="M12 7.5V12l3.2 2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-13.66 5.66L4 15.5"/><path d="M4 20.5v-5h5"/><path d="M4 12a8 8 0 0 1 13.66-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></symbol>
@@ -672,22 +49,25 @@
   <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4 2.8 20h18.4z"/><path d="M12 10.5v4"/><path d="M12 17.3v.2"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3v3.2L11.8 16H20a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.5 6.5 5h11L20 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M4 13.5h4.5l1 2.5h5l1-2.5H20"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-9 9M10 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4"/></symbol>
 </svg>
 
 <!-- ══ 顶部栏 ══ -->
-<div class="header">
+<header class="header">
   <div class="header-inner">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">RB</span>
       <div class="brand-copy">
         <h1>Redmine 看板<span x-text="user ? '· ' + user.name : ''"></span></h1>
-        <div class="brand-subtitle" x-show="tab !== 'workbench'">个人工作队列 · Issue + MR</div>
+        <div class="brand-subtitle" x-text="tab === 'workbench' ? '个人交付队列 · Issue + MR' : '个人工作队列 · Issue + MR'"></div>
       </div>
     </div>
 
     <div class="tabs" role="tablist">
       <button class="tab" x-show="hasWorkbench" :class="tab==='workbench' ? 'active' : ''" role="tab" :aria-selected="tab==='workbench'" @click="switchTab('workbench')">
-        工作台
+        <svg class="ic"><use href="#i-workbench"/></svg>工作台
       </button>
       <button class="tab" :class="tab==='board' ? 'active' : ''" role="tab" :aria-selected="tab==='board'" @click="switchTab('board')">
         <svg class="ic"><use href="#i-grid"/></svg>看板
@@ -702,109 +82,244 @@
               aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">
         <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>全局查找</span><kbd>⌘K</kbd>
       </button>
-      <template x-if="tab==='board'">
-        <div class="select-wrap">
-          <label for="scope-select">显示</label>
-          <select id="scope-select" x-model="statusScope" @change="onScopeChange($event.target.value)">
-            <option value="open">进行中</option>
-            <option value="*">全部</option>
-            <option value="closed">已关闭</option>
-          </select>
+
+      <!-- 看板：显示范围 Dropdown -->
+      <div class="dd" x-show="tab==='board'">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-scope')"
+                @click="toggleMenu('hdr-scope')">
+          <span class="dd-label">显示</span>
+          <span class="dd-val" x-text="scopeLabel(statusScope)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-scope')" x-cloak>
+          <template x-for="opt in [{v:'open',l:'进行中'},{v:'*',l:'全部'},{v:'closed',l:'已关闭'}]" :key="opt.v">
+            <button class="dd-item" type="button" role="option" :aria-selected="statusScope===opt.v"
+                    @click="pickMenu(() => onScopeChange(opt.v))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="opt.l"></span>
+            </button>
+          </template>
         </div>
-      </template>
-      <template x-if="tab==='recent'">
-        <div class="select-wrap">
-          <label for="days-select">时间</label>
-          <select id="days-select" x-model="recentDays" @change="onDaysChange($event.target.value)">
-            <option value="3">近 3 天</option>
-            <option value="7">近 7 天</option>
-            <option value="14">近 14 天</option>
-            <option value="30">近 30 天</option>
-          </select>
+      </div>
+
+      <!-- 看板（非进行中）：时间范围 Dropdown -->
+      <div class="dd" x-show="tab==='board' && statusScope!=='open'">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-bdays')"
+                @click="toggleMenu('hdr-bdays')">
+          <span class="dd-label">范围</span>
+          <span class="dd-val" x-text="boardDaysLabel(boardDays)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-bdays')" x-cloak>
+          <template x-for="opt in [{v:'30',l:'近 30 天'},{v:'90',l:'近 90 天'},{v:'180',l:'近 180 天'},{v:'all',l:'全部'}]" :key="opt.v">
+            <button class="dd-item" type="button" role="option" :aria-selected="boardDays===opt.v"
+                    @click="pickMenu(() => onBoardDaysChange(opt.v))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="opt.l"></span>
+            </button>
+          </template>
         </div>
-      </template>
+      </div>
+
+      <!-- 近期动态：时间窗口 Dropdown -->
+      <div class="dd" x-show="tab==='recent'">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-rdays')"
+                @click="toggleMenu('hdr-rdays')">
+          <span class="dd-label">时间</span>
+          <span class="dd-val" x-text="recentDaysLabel(recentDays)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-rdays')" x-cloak>
+          <template x-for="opt in ['3','7','14','30']" :key="opt">
+            <button class="dd-item" type="button" role="option" :aria-selected="recentDays===opt"
+                    @click="pickMenu(() => onDaysChange(opt))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="'近 ' + opt + ' 天'"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
       <button class="icon-btn" type="button" title="重新同步（每 5 分钟自动同步）" aria-label="重新同步" @click="refreshAll(true)" :disabled="syncing">
         <svg class="ic" :class="syncing && 'spin'"><use href="#i-refresh"/></svg>
       </button>
     </div>
   </div>
-</div>
+</header>
 
 <div class="container">
 
+  <!-- ══════════ 交付工作台 ══════════ -->
   <template x-if="tab === 'workbench'">
     <main class="wb">
-      <div class="wb-heading">
-        <div>
-          <h2>交付工作台</h2>
-          <p class="wb-sync" role="status" x-text="wb.loading ? (wb.remaining ? '正在核对 ' + wb.remaining + ' 项' : '同步中…') : wb.fetchedAt ? '同步于 ' + formatSyncTime(wb.fetchedAt) : ''"></p>
+      <div class="wb-topbar">
+        <div class="wb-seg" x-show="wb.section === 'queue'" role="group" aria-label="交付队列">
+          <template x-for="group in wbQueueGroups" :key="group.key">
+            <button class="wb-seg-btn" type="button" :data-queue="group.key"
+                    :aria-pressed="wb.queue === group.key" @click="showWorkbenchQueue(group.key)">
+              <span x-text="group.label"></span>
+              <span class="wb-seg-num num" x-text="group.total"></span>
+              <span class="wb-seg-block num" x-show="group.blocked" title="包含 CI 失败或存在合并冲突的事项"
+                    x-text="group.blocked + ' 阻塞'"></span>
+            </button>
+          </template>
         </div>
-        <div class="wb-actions">
-          <button type="button" class="filter-chip" :aria-pressed="wb.section === 'brief'"
+        <div class="wb-actions" style="margin-left:auto">
+          <span class="wb-sync" role="status" x-text="wb.loading ? (wb.remaining ? '正在核对 ' + wb.remaining + ' 项' : '同步中…') : wb.fetchedAt ? '同步于 ' + formatSyncTime(wb.fetchedAt) : ''"></span>
+          <button type="button" class="filter-chip" :class="{ active: wb.section === 'brief' }"
+                  :aria-pressed="wb.section === 'brief'"
                   @click="wb.section = wb.section === 'brief' ? 'queue' : 'brief'"
                   x-text="wb.section === 'brief' ? '返回队列' : '简报变化'"></button>
         </div>
       </div>
 
-      <div class="wb-queue-nav" x-show="wb.section === 'queue'" role="group" aria-label="交付队列">
-        <template x-for="group in wbQueueGroups" :key="group.key">
-          <button class="wb-queue-stat" type="button" :data-queue="group.key"
-                  :aria-pressed="wb.queue === group.key" @click="showWorkbenchQueue(group.key)">
-            <span class="wb-queue-stat-label" x-text="group.label"></span>
-            <span class="wb-queue-stat-number num" x-text="group.total"></span>
-            <span class="wb-queue-stat-hint" x-show="group.blocked" x-text="group.blocked + ' 项阻塞'"></span>
-          </button>
-        </template>
-      </div>
-
       <div class="wb-controls">
-        <label class="select-wrap toolbar-select">
-          <select x-model="wb.scope" aria-label="工作台范围" @change="wbChangeFilters()">
-            <option value="all">全部事项</option><option value="mine">Redmine 指派给我</option><option value="followed">我关注</option>
-          </select>
-        </label>
-        <label class="select-wrap toolbar-select">
-          <select x-model="wb.project" aria-label="工作台项目" @change="wbChangeFilters(true)">
-            <option value="">全部项目</option>
-            <template x-for="project in wbProjects" :key="project.key"><option :value="project.key" x-text="project.label"></option></template>
-          </select>
-        </label>
-        <label class="select-wrap toolbar-select">
-          <select x-model="wb.version" aria-label="工作台版本" @change="wbChangeFilters()">
-            <option value="">全部版本</option>
-            <template x-for="version in wbVersions" :key="version.key"><option :value="version.key" x-text="version.label"></option></template>
-          </select>
-        </label>
-        <label class="select-wrap toolbar-select" x-show="wb.config?.mrRolesAvailable">
-          <select x-model="wb.role" aria-label="MR 角色" @change="wbChangeFilters()">
-            <option value="">全部角色</option>
-            <template x-for="(label, role) in wbRoleLabels" :key="role"><option :value="role" x-text="label"></option></template>
-          </select>
-        </label>
-        <label class="select-wrap toolbar-select" x-show="wb.state.views.length">
-          <select :value="wb.viewId" aria-label="打开保存的视图" @change="useWorkbenchView($event.target.value)">
-            <option value="" :selected="!wb.viewId">当前筛选</option>
-            <template x-for="view in wb.state.views" :key="view.id">
-              <option :value="view.id" :selected="view.id === wb.viewId" x-text="view.name"></option>
+        <div class="wb-search-box">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <label class="sr-only" for="wb-search-filter">搜索工作台事项</label>
+          <input id="wb-search-filter" x-ref="wbSearchFilter" type="search" autocomplete="off"
+                 placeholder="搜索工作台…（/ 聚焦，↑↓ 切换）" x-model="wb.search"
+                 @keydown="clearSlashGuard()" @beforeinput="guardSlashBeforeInput($event)"
+                 @input="guardSlashInput($event, 'wb.search')"
+                 @keydown.escape="wb.search = ''">
+          <button class="clear-search" type="button" title="清除搜索" aria-label="清除搜索" x-show="wb.search" x-cloak @click="wb.search = ''">×</button>
+        </div>
+
+        <!-- 工作台：项目 Dropdown -->
+        <div class="dd">
+          <button class="dd-trigger" :class="{ 'has-active': Boolean(wb.project) }" type="button" aria-haspopup="listbox"
+                  :aria-expanded="isMenuOpen('wb-project')" @click="toggleMenu('wb-project')">
+            <span class="dd-label">项目</span>
+            <span class="dd-val" x-text="wbProjectLabel"></span>
+            <svg class="dd-caret"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" x-show="isMenuOpen('wb-project')" x-cloak>
+            <button class="dd-item" type="button" role="option" :aria-selected="!wb.project"
+                    @click="pickMenu(() => { wb.project = ''; wbChangeFilters(true); })">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text">全部项目</span>
+            </button>
+            <template x-for="project in wbProjects" :key="project.key">
+              <button class="dd-item" type="button" role="option" :aria-selected="wb.project === project.key"
+                      @click="pickMenu(() => { wb.project = project.key; wbChangeFilters(true); })">
+                <svg class="dd-check ic"><use href="#i-check"/></svg>
+                <span class="dd-item-text" x-text="project.label"></span>
+                <span class="dd-item-count" x-text="project.count"></span>
+              </button>
             </template>
-          </select>
-        </label>
-        <div class="wb-inline" x-show="wb.config?.gitlabAvailable && wb.config?.commitProject">
-          <button class="filter-chip" type="button" @click="scanWorkbenchCommits()"
-                  :disabled="wb.commitBusy || wb.loading" :title="'补查 ' + wb.config?.commitProject + ' 的提交'"
-                  x-text="wb.commitBusy ? '补查中…' : '补查提交'"></button>
-          <span class="wb-muted" x-show="wb.commitInfo" x-text="wb.commitInfo" role="status"></span>
+          </div>
         </div>
-        <div class="wb-save-view">
-          <button class="filter-chip" type="button" x-show="!wb.saveViewOpen"
-                  @click="wb.saveViewOpen = true; $nextTick(() => $refs.wbViewName?.focus())">保存视图</button>
-          <form class="wb-inline" x-show="wb.saveViewOpen" @submit.prevent="saveWorkbenchView()">
-            <input type="text" x-ref="wbViewName" x-model="wb.viewName" maxlength="48" aria-label="视图名称" placeholder="视图名称"
-                   @keydown.escape="wb.saveViewOpen = false">
-            <button class="filter-chip" type="submit" :disabled="!wb.viewName.trim()">保存</button>
-            <button class="filter-chip" type="button" @click="wb.saveViewOpen = false">取消</button>
-          </form>
+
+        <!-- 工作台：版本 Dropdown -->
+        <div class="dd">
+          <button class="dd-trigger" :class="{ 'has-active': Boolean(wb.version) }" type="button" aria-haspopup="listbox"
+                  :aria-expanded="isMenuOpen('wb-version')" @click="toggleMenu('wb-version')">
+            <span class="dd-label">版本</span>
+            <span class="dd-val" x-text="wbVersionLabel"></span>
+            <svg class="dd-caret"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" x-show="isMenuOpen('wb-version')" x-cloak>
+            <button class="dd-item" type="button" role="option" :aria-selected="!wb.version"
+                    @click="pickMenu(() => { wb.version = ''; wbChangeFilters(); })">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text">全部版本</span>
+            </button>
+            <template x-for="version in wbVersions" :key="version.key">
+              <button class="dd-item" type="button" role="option" :aria-selected="wb.version === version.key"
+                      @click="pickMenu(() => { wb.version = version.key; wbChangeFilters(); })">
+                <svg class="dd-check ic"><use href="#i-check"/></svg>
+                <span class="dd-item-text" x-text="version.label"></span>
+                <span class="dd-item-count" x-text="version.count"></span>
+              </button>
+            </template>
+          </div>
         </div>
+
+        <!-- 工作台：排序 Dropdown -->
+        <div class="dd">
+          <button class="dd-trigger" type="button" aria-haspopup="listbox"
+                  :aria-expanded="isMenuOpen('wb-sort')" @click="toggleMenu('wb-sort')">
+            <span class="dd-label">排序</span>
+            <span class="dd-val" x-text="wbSortLabel(wb.sort)"></span>
+            <svg class="dd-caret"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" x-show="isMenuOpen('wb-sort')" x-cloak>
+            <template x-for="opt in [{v:'urgency',l:'紧急优先'},{v:'due',l:'截止日优先'},{v:'priority',l:'优先级从高到低'},{v:'recent',l:'最近更新'}]" :key="opt.v">
+              <button class="dd-item" type="button" role="option" :aria-selected="wb.sort===opt.v"
+                      @click="pickMenu(() => setWorkbenchSort(opt.v))">
+                <svg class="dd-check ic"><use href="#i-check"/></svg>
+                <span class="dd-item-text" x-text="opt.l"></span>
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- 工作台：筛选与视图 Popover -->
+        <div class="dd wb-popover-wrap">
+          <button class="dd-trigger" :class="{ 'has-active': wbExtraFilterCount > 0 }" type="button"
+                  aria-haspopup="dialog" :aria-expanded="isMenuOpen('wb-pop')" @click="toggleMenu('wb-pop')">
+            <svg class="ic"><use href="#i-sliders"/></svg>
+            <span class="dd-val">筛选与视图</span>
+            <span class="dd-badge" x-show="wbExtraFilterCount > 0" x-text="wbExtraFilterCount"></span>
+            <svg class="dd-caret"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="dd-popover" role="dialog" aria-label="筛选与视图" x-show="isMenuOpen('wb-pop')" x-cloak>
+            <div class="wb-pop-sec">
+              <span class="wb-pop-title">事项范围</span>
+              <div class="wb-pop-pills">
+                <template x-for="opt in [{v:'all',l:'全部事项'},{v:'mine',l:'Redmine 指派给我'},{v:'followed',l:'我关注'}]" :key="opt.v">
+                  <button class="filter-chip" type="button" :class="{ active: wb.scope === opt.v }"
+                          @click="wb.scope = opt.v; wbChangeFilters()">
+                    <span x-text="opt.l"></span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <div class="wb-pop-sec" x-show="wb.config?.mrRolesAvailable">
+              <span class="wb-pop-title">MR 角色</span>
+              <div class="wb-pop-pills">
+                <button class="filter-chip" type="button" :class="{ active: !wb.role }"
+                        @click="wb.role = ''; wbChangeFilters()">全部角色</button>
+                <template x-for="(label, role) in wbRoleLabels" :key="role">
+                  <button class="filter-chip" type="button" :class="{ active: wb.role === role }"
+                          @click="wb.role = wb.role === role ? '' : role; wbChangeFilters()" x-text="label"></button>
+                </template>
+              </div>
+            </div>
+
+            <div class="wb-pop-sec">
+              <span class="wb-pop-title">个人视图</span>
+              <div class="wb-view-list" x-show="wb.state.views.length">
+                <template x-for="view in wb.state.views" :key="view.id">
+                  <div class="wb-view-row">
+                    <button class="wb-view-pick" type="button" :class="{ active: wb.viewId === view.id }"
+                            @click="useWorkbenchView(view.id); closeMenu()" x-text="view.name"></button>
+                    <button class="wb-mini-btn danger" type="button" title="删除此视图"
+                            @click="deleteWorkbenchView(view.id)">删除</button>
+                  </div>
+                </template>
+              </div>
+              <form class="wb-inline" @submit.prevent="saveWorkbenchView()">
+                <input type="text" x-ref="wbViewName" x-model="wb.viewName" maxlength="48"
+                       aria-label="保存当前筛选为视图" placeholder="输入名称保存当前筛选">
+                <button class="filter-chip" type="submit" :disabled="!wb.viewName.trim()">保存视图</button>
+              </form>
+            </div>
+
+            <div class="wb-pop-sec" x-show="wb.config?.gitlabAvailable && wb.config?.commitProject">
+              <span class="wb-pop-title">提交补查</span>
+              <div class="wb-inline">
+                <button class="filter-chip" type="button" @click="scanWorkbenchCommits()"
+                        :disabled="wb.commitBusy || wb.loading" :title="'补查 ' + wb.config?.commitProject + ' 的提交'"
+                        x-text="wb.commitBusy ? '补查中…' : '补查提交'"></button>
+                <span class="wb-muted" x-show="wb.commitInfo" x-text="wb.commitInfo" role="status"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button class="filter-chip" type="button" x-show="hasWorkbenchFilters" @click="clearWorkbenchFilters()">重置</button>
       </div>
 
       <template x-if="wb.error || wbFailedLookups.length || wb.worktreeErrors.length">
@@ -831,153 +346,234 @@
                     </button>
                   </template>
                 </div>
-                <p class="wb-muted wb-queue-empty" x-show="!group.entries.length && !wb.loading"
-                   x-text="wb.tag ? '该标签下没有事项' : group.empty"></p>
-                <template x-for="entry in group.entries" :key="entry.key">
-                  <button type="button" class="wb-row" :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
-                          :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
-                    <span class="wb-row-title" x-text="entry.title" :title="entry.title"></span>
-                    <span class="wb-row-meta">
-                      <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
-                        <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
-                      <span class="wb-row-tags">
-                        <span class="wb-role-label" x-show="entry.roles.some(role => role !== 'author')"
-                              x-text="wbRoleLabels[entry.roles.find(role => role !== 'author')]"
-                              :title="entry.roles.map(role => wbRoleLabels[role]).join('、')"></span>
-                        <template x-for="tag in workbenchRowTags(entry)" :key="tag.key">
-                          <span class="wb-tag" :data-tone="tag.tone" x-text="tag.label"></span>
-                        </template>
-                        <span class="wb-tag" x-show="entry.tags.length > 2" :title="entry.tags.map(tag => tag.label).join('、')"
-                              x-text="'+' + (entry.tags.length - 2)"></span>
+                <div class="wb-list">
+                  <p class="wb-muted wb-queue-empty" x-show="!group.entries.length && !wb.loading"
+                     x-text="wb.tag ? '该标签下没有事项' : wb.search.trim() ? '当前搜索没有匹配事项' : group.empty"></p>
+                  <template x-for="entry in group.entries" :key="entry.key">
+                    <button type="button" class="wb-row" :data-severity="wbRowSeverity(entry)"
+                            :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
+                            :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
+                      <span class="wb-row-top">
+                        <span class="wb-row-title" x-text="entry.title" :title="entry.title"></span>
+                        <span class="wb-row-time" x-show="entry.updated" x-text="formatDate(entry.updated)"></span>
                       </span>
-                    </span>
-                  </button>
-                </template>
-                <button class="wb-queue-more" type="button" x-show="group.filtered > group.limit"
-                        :aria-expanded="group.expanded" @click="toggleWorkbenchQueue(group.key)"
-                        x-text="group.expanded ? '收起' : '查看其余 ' + (group.filtered - group.limit) + ' 项'"></button>
+                      <span class="wb-row-meta">
+                        <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
+                          <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
+                        <span class="wb-row-tags">
+                          <span class="wb-role-label" x-show="entry.roles.some(role => role !== 'author')"
+                                x-text="wbRoleLabels[entry.roles.find(role => role !== 'author')]"
+                                :title="entry.roles.map(role => wbRoleLabels[role]).join('、')"></span>
+                          <template x-for="tag in workbenchRowTags(entry)" :key="tag.key">
+                            <span class="wb-tag" :data-tone="tag.tone" x-text="tag.label"></span>
+                          </template>
+                          <span class="wb-tag" x-show="entry.tags.length > 2" :title="entry.tags.map(tag => tag.label).join('、')"
+                                x-text="'+' + (entry.tags.length - 2)"></span>
+                        </span>
+                      </span>
+                    </button>
+                  </template>
+                </div>
               </section>
             </template>
           </div>
           <aside class="wb-detail" x-ref="wbDetail" aria-label="事项详情">
             <p class="wb-empty wb-muted" x-show="!wbActiveEntry" x-text="wb.loading ? '正在同步事项…' : '从队列或全局查找中打开事项'"></p>
             <template x-for="entry in (wbActiveEntry ? [wbActiveEntry] : [])" :key="entry.key">
-              <div>
-                <header class="wb-detail-head">
+              <div class="wb-detail-shell">
+                <div class="wb-detail-bar">
                   <div class="wb-detail-reference">
                     <span class="wb-ref" x-text="entry.label"></span>
                     <span class="wb-tag" x-show="entry.status" x-text="entry.issue ? entry.status : mrLabel(entry.mrs[0])"></span>
                   </div>
-                  <h3 x-text="entry.title"></h3>
-                  <p class="wb-muted" x-text="[entry.project, entry.version, entry.issue?.assignee].filter(Boolean).join(' · ')"></p>
                   <div class="wb-actions">
                     <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
                     <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)" @click="toggleWorkbenchFollow(entry.ref)"
                             x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
                     <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制给 Codex</button>
                   </div>
-                </header>
-                <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
-                     :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
-                  <div class="wb-focus-main">
-                    <div>
-                      <p class="wb-focus-label" x-text="entry.group === 'waiting' ? '等待事项' : '下一步'"></p>
-                      <strong x-text="entry.actions[0] || entry.waits[0]"></strong>
-                    </div>
-                    <template x-if="entry.priorityAction?.kind === 'ci'">
-                      <button class="wb-focus-button" type="button" @click="onCiClick(entry.priorityAction.mr, true)">查看失败项</button>
-                    </template>
-                    <template x-if="entry.priorityAction?.kind === 'conflict'">
-                      <a class="wb-focus-button" :href="entry.priorityAction.mr.web_url" target="_blank" rel="noreferrer">打开冲突 MR</a>
-                    </template>
-                    <template x-if="entry.priorityAction?.kind === 'discussion'">
-                      <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
-                              :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
-                    </template>
-                  </div>
-                  <details class="wb-secondary" x-show="entry.actions.length + entry.waits.length > 1">
-                    <summary x-text="'其他状态 ' + (entry.actions.length + entry.waits.length - 1)"></summary>
-                    <template x-for="(reason, index) in entry.actions.concat(entry.waits).slice(1)" :key="index">
-                      <p x-text="reason"></p>
-                    </template>
-                  </details>
                 </div>
-                <section class="wb-detail-section" x-show="entry.mrs.length">
-                  <h4>Merge Request</h4>
-                  <template x-for="mr in entry.mrs" :key="workbenchMrKey(mr)">
-                    <div class="wb-related">
-                      <a class="wb-link" :href="mr.web_url" target="_blank" rel="noreferrer"
-                         x-text="'!' + mr.iid + ' ' + mr.title"></a>
-                      <div class="wb-related-status">
-                        <span class="wb-tag" x-text="mrLabel(mr)"></span>
-                        <span class="wb-tag" :data-tone="mr.pipeline?.status === 'failed' ? 'danger' : ''" x-text="wbPipelineLabel(mr.pipeline?.status)"></span>
-                        <template x-for="role in (mr.roles || [])" :key="role">
-                          <span class="wb-role-label" x-text="wbRoleLabels[role]"></span>
+                <div class="wb-detail-scroll">
+                  <header class="wb-detail-head">
+                    <h3 x-text="entry.title"></h3>
+                    <p class="wb-muted" x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></p>
+                    <template x-if="entry.issue">
+                      <div class="wb-kv-grid">
+                        <div class="wb-kv" x-show="entry.issue.tracker">
+                          <span class="wb-kv-k">类型</span>
+                          <span class="wb-kv-v">
+                            <span class="tracker-tag" :class="trackerClass(entry.issue.tracker)">
+                              <svg class="ic"><use :href="trackerIcon(entry.issue.tracker)"/></svg>
+                              <span x-text="entry.issue.tracker"></span>
+                            </span>
+                          </span>
+                        </div>
+                        <div class="wb-kv" x-show="entry.issue.priority">
+                          <span class="wb-kv-k">优先级</span>
+                          <span class="wb-kv-v prio" :class="'prio-' + entry.issue.priority" x-text="entry.issue.priority"></span>
+                        </div>
+                        <div class="wb-kv">
+                          <span class="wb-kv-k">截止</span>
+                          <span class="wb-kv-v due" :class="entry.issue.due_date ? dueClass(entry.issue) : 'wb-muted'"
+                                :title="entry.issue.due_date ? '截止日 ' + entry.issue.due_date : ''"
+                                x-text="entry.issue.due_date ? formatDueDate(entry.issue) : '未设置'"></span>
+                        </div>
+                        <div class="wb-kv">
+                          <span class="wb-kv-k">进度</span>
+                          <span class="wb-kv-v wb-kv-progress">
+                            <span class="progress"><i :class="entry.issue.done_ratio >= 100 ? 'done' : ''" :style="`width:${entry.issue.done_ratio || 0}%`"></i></span>
+                            <span class="num" x-text="(entry.issue.done_ratio || 0) + '%'"></span>
+                          </span>
+                        </div>
+                        <div class="wb-kv" x-show="entry.issue.assignee">
+                          <span class="wb-kv-k">指派</span>
+                          <span class="wb-kv-v" x-text="entry.issue.assignee"></span>
+                        </div>
+                        <div class="wb-kv" x-show="entry.issue.updated_on">
+                          <span class="wb-kv-k">更新</span>
+                          <span class="wb-kv-v" x-text="formatDate(entry.issue.updated_on)"></span>
+                        </div>
+                        <div class="wb-kv wb-kv-wide" x-show="entry.issue.branch">
+                          <span class="wb-kv-k">分支</span>
+                          <span class="wb-kv-v">
+                            <code x-text="entry.issue.branch"></code>
+                            <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue.branch)">复制</button>
+                          </span>
+                        </div>
+                      </div>
+                    </template>
+                  </header>
+
+                  <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
+                       :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
+                    <div class="wb-focus-main">
+                      <div>
+                        <p class="wb-focus-label" x-text="entry.group === 'waiting' ? '等待事项' : '下一步'"></p>
+                        <strong x-text="entry.actions[0] || entry.waits[0]"></strong>
+                      </div>
+                      <template x-if="entry.priorityAction?.kind === 'ci'">
+                        <button class="wb-focus-button" type="button" @click="onCiClick(entry.priorityAction.mr, true)">查看失败项</button>
+                      </template>
+                      <template x-if="entry.priorityAction?.kind === 'conflict'">
+                        <a class="wb-focus-button" :href="entry.priorityAction.mr.web_url" target="_blank" rel="noreferrer">打开冲突 MR</a>
+                      </template>
+                      <template x-if="entry.priorityAction?.kind === 'discussion'">
+                        <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
+                                :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
+                      </template>
+                    </div>
+                    <details class="wb-secondary" x-show="entry.actions.length + entry.waits.length > 1">
+                      <summary x-text="'其他状态 ' + (entry.actions.length + entry.waits.length - 1)"></summary>
+                      <template x-for="(reason, index) in entry.actions.concat(entry.waits).slice(1)" :key="index">
+                        <p x-text="reason"></p>
+                      </template>
+                    </details>
+                  </div>
+
+                  <section class="wb-detail-section" x-show="entry.mrs.length">
+                    <h4>Merge Request</h4>
+                    <template x-for="mr in entry.mrs" :key="workbenchMrKey(mr)">
+                      <div class="wb-related">
+                        <a class="wb-link" :href="mr.web_url" target="_blank" rel="noreferrer"
+                           x-text="'!' + mr.iid + ' ' + mr.title"></a>
+                        <div class="wb-related-status">
+                          <span class="wb-tag" x-text="mrLabel(mr)"></span>
+                          <span class="wb-tag" :data-tone="mr.pipeline?.status === 'failed' ? 'danger' : ''" x-text="wbPipelineLabel(mr.pipeline?.status)"></span>
+                          <template x-for="role in (mr.roles || [])" :key="role">
+                            <span class="wb-role-label" x-text="wbRoleLabels[role]"></span>
+                          </template>
+                          <span class="wb-muted" x-show="mr.assignees?.length || mr.author"
+                                x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"
+                                :title="(mr.assignees || []).join('、')"></span>
+                        </div>
+                        <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
+                        <div class="wb-actions">
+                          <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
+                          <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
+                          <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
+                                  :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
+                        </div>
+                        <p class="wb-muted" x-show="wb.discussionErrors[workbenchMrKey(mr)]" x-text="wb.discussionErrors[workbenchMrKey(mr)]"></p>
+                        <template x-if="wb.discussions[workbenchMrKey(mr)]">
+                          <div class="wb-discussion-summary wb-muted">
+                            <span x-text="'未解决讨论 ' + wb.discussions[workbenchMrKey(mr)].length"></span>
+                            <template x-if="wb.lastComments[workbenchMrKey(mr)]">
+                              <a class="wb-link" :href="mr.web_url + '#note_' + wb.lastComments[workbenchMrKey(mr)].id"
+                                 target="_blank" rel="noreferrer" x-text="'最近评论 @' + wb.lastComments[workbenchMrKey(mr)].author"></a>
+                            </template>
+                          </div>
                         </template>
-                        <span class="wb-muted" x-show="mr.assignees?.length || mr.author"
-                              x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"
-                              :title="(mr.assignees || []).join('、')"></span>
+                        <template x-for="discussion in (wb.discussions[workbenchMrKey(mr)] || [])" :key="discussion.id">
+                          <a class="wb-discussion" :href="mr.web_url + '#note_' + discussion.id" target="_blank" rel="noreferrer">
+                            <b x-text="wbDiscussionLabel(discussion.state)"></b><span x-text="discussion.excerpt"></span>
+                          </a>
+                        </template>
                       </div>
-                      <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
-                      <div class="wb-actions">
-                        <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
-                        <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
-                        <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
-                                :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
-                      </div>
-                      <p class="wb-muted" x-show="wb.discussionErrors[workbenchMrKey(mr)]" x-text="wb.discussionErrors[workbenchMrKey(mr)]"></p>
-                      <template x-if="wb.discussions[workbenchMrKey(mr)]">
-                        <div class="wb-discussion-summary wb-muted">
-                          <span x-text="'未解决讨论 ' + wb.discussions[workbenchMrKey(mr)].length"></span>
-                          <template x-if="wb.lastComments[workbenchMrKey(mr)]">
-                            <a class="wb-link" :href="mr.web_url + '#note_' + wb.lastComments[workbenchMrKey(mr)].id"
-                               target="_blank" rel="noreferrer" x-text="'最近评论 @' + wb.lastComments[workbenchMrKey(mr)].author"></a>
+                    </template>
+                  </section>
+
+                  <section class="wb-detail-section">
+                    <h4>测试与依赖</h4>
+                    <div class="wb-related-row" x-show="wbRelations(entry.key).mr">
+                      <a class="wb-link" :href="wbRelations(entry.key).mr?.web_url" target="_blank" rel="noreferrer"
+                         x-text="'关联 !' + wbRelations(entry.key).mr?.iid + ' ' + (wbRelations(entry.key).mr?.title || '')"></a>
+                      <span class="wb-muted" x-text="wbRelations(entry.key).mr?.state"></span>
+                      <button class="wb-mini-btn danger" type="button" @click="clearWorkbenchLink(entry, 'mr')">解除</button>
+                    </div>
+                    <div class="wb-related-row" x-show="entry.qa">
+                      <a class="wb-link" :href="entry.qa?.url" target="_blank" rel="noreferrer"
+                         x-text="'测试 #' + entry.qa?.id + ' ' + (entry.qa?.subject || '')"></a>
+                      <span class="wb-muted" x-text="entry.qa?.status"></span>
+                      <button class="wb-mini-btn danger" type="button" x-show="wb.state.links[entry.key]?.qa"
+                              @click="clearWorkbenchLink(entry, 'qa')">解除</button>
+                    </div>
+                    <div class="wb-related-row" x-show="entry.dependency">
+                      <a class="wb-link" :href="entry.dependency?.web_url" target="_blank" rel="noreferrer"
+                         x-text="'前置 !' + entry.dependency?.iid + ' ' + (entry.dependency?.title || '')"></a>
+                      <span class="wb-muted" x-text="entry.dependency?.state"></span>
+                      <button class="wb-mini-btn danger" type="button" x-show="wb.state.links[entry.key]?.dependency"
+                              @click="clearWorkbenchLink(entry, 'dependency')">解除</button>
+                    </div>
+                    <div class="wb-relation-list" x-show="entry.issue?.relations?.length">
+                      <template x-for="relation in (entry.issue?.relations || [])" :key="relation.type + ':' + relation.id">
+                        <span class="wb-relation-item">
+                          <a class="wb-link" :href="workbenchIssueUrl(relation.id)" target="_blank" rel="noreferrer"
+                             :title="workbenchKnownIssue(relation.id)?.subject || ('打开 #' + relation.id)"
+                             x-text="'#' + relation.id + ' · ' + relation.type + (workbenchKnownIssue(relation.id)?.status ? ' (' + workbenchKnownIssue(relation.id).status + ')' : '')"></a>
+                          <button class="wb-mini-btn" type="button" @click="openIssueIdInWorkbench(relation.id)">查看</button>
+                        </span>
+                      </template>
+                    </div>
+                    <details class="wb-secondary wb-association">
+                      <summary>管理关联</summary>
+                      <form class="wb-inline wb-link-form" @submit.prevent="saveWorkbenchLink(entry)">
+                        <div class="wb-pop-pills" role="group" aria-label="关联类型">
+                          <template x-for="option in wbLinkOptions" :key="option.key">
+                            <button class="filter-chip" type="button" :class="{ active: wb.linkKind === option.key }"
+                                    @click="wb.linkKind = option.key" x-text="option.label"></button>
                           </template>
                         </div>
-                      </template>
-                      <template x-for="discussion in (wb.discussions[workbenchMrKey(mr)] || [])" :key="discussion.id">
-                        <a class="wb-discussion" :href="mr.web_url + '#note_' + discussion.id" target="_blank" rel="noreferrer">
-                          <b x-text="wbDiscussionLabel(discussion.state)"></b><span x-text="discussion.excerpt"></span>
-                        </a>
-                      </template>
-                    </div>
-                  </template>
-                </section>
-                <section class="wb-detail-section">
-                  <h4>测试与依赖</h4>
-                  <p x-show="entry.qa"><a class="wb-link" :href="entry.qa?.url" target="_blank" rel="noreferrer"
-                     x-text="'测试 #' + entry.qa?.id + ' ' + entry.qa?.subject"></a> <span x-text="entry.qa?.status"></span></p>
-                  <p x-show="entry.dependency"><a class="wb-link" :href="entry.dependency?.web_url" target="_blank" rel="noreferrer"
-                     x-text="'前置 !' + entry.dependency?.iid + ' ' + entry.dependency?.title"></a> <span x-text="entry.dependency?.state"></span></p>
-                  <template x-for="relation in (entry.issue?.relations || [])" :key="relation.type + ':' + relation.id">
-                    <a class="wb-link wb-relation" :href="workbenchIssueUrl(relation.id)" target="_blank" rel="noreferrer"
-                       x-text="'#' + relation.id + ' · ' + relation.type"></a>
-                  </template>
-                  <details class="wb-secondary wb-association">
-                    <summary>管理关联</summary>
-                    <form class="wb-inline wb-link-form" @submit.prevent="saveWorkbenchLink(entry)">
-                    <select x-model="wb.linkKind" aria-label="关联类型">
-                      <template x-for="option in wbLinkOptions" :key="option.key"><option :value="option.key" x-text="option.label"></option></template>
-                    </select>
-                    <input x-model="wb.linkInput" aria-label="关联事项编号或链接" placeholder="编号或链接" type="text">
-                    <button type="submit" class="filter-chip" :disabled="!wb.linkInput.trim() || wb.linkBusy">关联</button>
-                    <button type="button" class="filter-chip" x-show="wb.state.links[entry.key]?.[wb.linkKind]"
-                            @click="clearWorkbenchLink(entry, wb.linkKind)">解除关联</button>
-                    </form>
-                    <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
-                  </details>
-                </section>
-                <section class="wb-detail-section" x-show="wb.config?.local">
-                  <h4>本机工作区</h4>
-                  <p class="wb-muted" x-show="!wbVisibleWorktrees.length"
-                     x-text="wb.config?.worktreesConfigured ? '未找到匹配分支的 worktree' : '通过 WORKBENCH_REPOS 配置 Git 仓库目录'"></p>
-                  <template x-for="tree in wbVisibleWorktrees" :key="tree.path">
-                    <div class="wb-tree">
-                      <code x-text="tree.branch"></code><span x-text="tree.path"></span>
-                      <button class="filter-chip" type="button" @click="copyWorkbenchText(tree.path)">复制路径</button>
-                    </div>
-                  </template>
-                </section>
+                        <input x-model="wb.linkInput" aria-label="关联事项编号或链接" placeholder="编号或链接" type="text">
+                        <button type="submit" class="filter-chip" :disabled="!wb.linkInput.trim() || wb.linkBusy">关联</button>
+                        <button type="button" class="filter-chip" x-show="wb.state.links[entry.key]?.[wb.linkKind]"
+                                @click="clearWorkbenchLink(entry, wb.linkKind)">解除关联</button>
+                      </form>
+                      <p class="wb-action-reason" x-show="wb.linkError" x-text="wb.linkError" role="alert"></p>
+                    </details>
+                  </section>
+
+                  <section class="wb-detail-section" x-show="wb.config?.local">
+                    <h4>本机工作区</h4>
+                    <p class="wb-muted" x-show="!wbVisibleWorktrees.length"
+                       x-text="wb.config?.worktreesConfigured ? '未找到匹配分支的 worktree' : '通过 WORKBENCH_REPOS 配置 Git 仓库目录'"></p>
+                    <template x-for="tree in wbVisibleWorktrees" :key="tree.path">
+                      <div class="wb-tree">
+                        <code x-text="tree.branch"></code><span x-text="tree.path"></span>
+                        <button class="filter-chip" type="button" @click="copyWorkbenchText(tree.path)">复制路径</button>
+                      </div>
+                    </template>
+                  </section>
+                </div>
               </div>
             </template>
           </aside>
@@ -989,13 +585,13 @@
           <div class="wb-detail-head">
             <h3>简报变化</h3>
             <p class="wb-muted" x-text="wbBaseline ? '对比 ' + new Date(wbBaseline.at).toLocaleString('zh-CN') + ' 的快照' : '为当前范围保存一次快照，就能比较后续变化。'"></p>
-            <div class="wb-actions">
+            <div class="wb-actions" style="margin-top:10px">
               <button class="filter-chip" type="button" @click="saveWorkbenchSnapshot()" :disabled="!wbSnapshotReady"
                       x-text="wbBaseline ? '用当前结果更新基线' : '保存当前快照'"></button>
               <button class="filter-chip" type="button" x-show="wbBaseline" @click="copyWorkbenchBrief()"
                       :disabled="!wbSnapshotReady || !wbSnapshotChanges.length">复制 Markdown 简报</button>
             </div>
-            <p class="wb-muted" x-show="!wbSnapshotReady">数据核对完成后可保存和复制简报。</p>
+            <p class="wb-muted" style="margin-top:6px" x-show="!wbSnapshotReady">数据核对完成后可保存和复制简报。</p>
           </div>
           <p class="wb-empty wb-muted" x-show="wbBaseline && !wbSnapshotChanges.length">当前范围没有变化</p>
           <template x-for="change in wbSnapshotChanges" :key="change.key">
@@ -1011,12 +607,12 @@
     </main>
   </template>
 
-  <!-- ══ 统计条（仅看板）══ -->
+  <!-- ══ 统计条（仅看板，紧凑控制带）══ -->
   <template x-if="tab==='board' && overview">
     <div class="stats-bar">
       <div class="stat-hero">
-        <div class="num" x-text="overview.total"></div>
-        <div class="label" x-text="statusScope==='open' ? '进行中' : (statusScope==='closed' ? '已关闭' : '总计')"></div>
+        <span class="num" x-text="overview.total"></span>
+        <span class="label" x-text="statusScope==='open' ? '进行中' : (statusScope==='closed' ? '已关闭' : '总计')"></span>
       </div>
       <div class="stat-group">
         <template x-for="(count, st) in board.statusCounts" :key="st">
@@ -1032,7 +628,7 @@
         <div class="stat-group" aria-label="待处理工单">
           <template x-for="shortcut in attentionShortcuts" :key="shortcut.key">
             <button type="button" class="stat-chip" :aria-pressed="filterAttention === shortcut.key"
-                    x-show="shortcut.needsMr ? (mrStatus?.available || filterAttention === shortcut.key) : statusScope !== 'closed'"
+                    x-show="(shortcut.needsMr ? (mrStatus?.available || filterAttention === shortcut.key) : statusScope !== 'closed') && ((board.attentionCounts[shortcut.key] || 0) > 0 || filterAttention === shortcut.key)"
                     @click="toggleBoardFilter('filterAttention', shortcut.key)">
               <svg class="ic" aria-hidden="true"><use :href="shortcut.icon"/></svg>
               <span x-text="shortcut.label"></span>
@@ -1046,7 +642,7 @@
   </template>
 
   <!-- ══ MR 不可用提示 ══ -->
-  <template x-if="mrStatus && mrStatus.available === false">
+  <template x-if="tab !== 'workbench' && mrStatus && mrStatus.available === false">
     <div class="mr-warn" role="status">
       <svg class="ic"><use href="#i-warn"/></svg>
       <p>MR 状态不可用：<span x-text="mrStatus.error || '未知原因'"></span></p>
@@ -1054,35 +650,66 @@
     </div>
   </template>
 
-  <!-- ══ 工具栏 ══ -->
-  <template x-if="tab==='board' ? overview : recent">
+  <!-- ══ 工具栏（仅看板与近期动态）══ -->
+  <template x-if="tab === 'board' ? Boolean(overview) : (tab === 'recent' ? Boolean(recent) : false)">
     <div class="toolbar">
       <div class="search-box">
         <svg class="ic"><use href="#i-search"/></svg>
         <label class="sr-only" for="search-input">搜索编号或标题</label>
         <input id="search-input" x-ref="search" type="search" autocomplete="off"
-               placeholder="搜索编号或标题…（按 / 聚焦）" x-model="search" @input="filteredCollapsed={}"
+               placeholder="搜索编号或标题…（按 / 聚焦）" x-model="search"
+               @keydown="clearSlashGuard()" @beforeinput="guardSlashBeforeInput($event)"
+               @input="guardSlashInput($event, 'search'); filteredCollapsed={}"
                @keydown.escape="clearSearch()">
         <button class="clear-search" type="button" title="清除搜索" aria-label="清除搜索" x-show="search" x-cloak @click="clearSearch()">×</button>
       </div>
-      <div class="select-wrap toolbar-select" x-show="tab==='board'">
-        <label for="project-select">项目</label>
-        <select id="project-select" aria-label="筛选项目" x-model="filterProject">
-          <option value="">所有项目</option>
+
+      <!-- 看板：项目 Dropdown -->
+      <div class="dd" x-show="tab === 'board'">
+        <button class="dd-trigger" :class="{ 'has-active': Boolean(filterProject) }" type="button" aria-haspopup="listbox"
+                :aria-expanded="isMenuOpen('brd-project')" @click="toggleMenu('brd-project')">
+          <span class="dd-label">项目</span>
+          <span class="dd-val" x-text="boardProjectLabel"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu" role="listbox" x-show="isMenuOpen('brd-project')" x-cloak>
+          <button class="dd-item" type="button" role="option" :aria-selected="!filterProject"
+                  @click="pickMenu(() => { filterProject = ''; })">
+            <svg class="dd-check ic"><use href="#i-check"/></svg>
+            <span class="dd-item-text">所有项目</span>
+          </button>
           <template x-for="project in board.projects" :key="project.key">
-            <option :value="project.key" x-text="project.name"></option>
+            <button class="dd-item" type="button" role="option" :aria-selected="filterProject===project.key"
+                    @click="pickMenu(() => { filterProject = project.key; })">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="project.name"></span>
+              <span class="dd-item-count" x-text="project.count"></span>
+            </button>
           </template>
-        </select>
+        </div>
       </div>
-      <div class="select-wrap toolbar-select" x-show="tab==='board'">
-        <label for="sort-select">排序</label>
-        <select id="sort-select" aria-label="工单排序" x-model="sortBy" @change="onSortChange($event.target.value)">
-          <option value="recent">最近更新</option>
-          <option value="due">截止日优先</option>
-          <option value="priority">优先级从高到低</option>
-        </select>
+
+      <!-- 看板：排序 Dropdown -->
+      <div class="dd" x-show="tab === 'board'">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox"
+                :aria-expanded="isMenuOpen('brd-sort')" @click="toggleMenu('brd-sort')">
+          <span class="dd-label">排序</span>
+          <span class="dd-val" x-text="sortLabel(sortBy)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu" role="listbox" x-show="isMenuOpen('brd-sort')" x-cloak>
+          <template x-for="opt in [{v:'recent',l:'最近更新'},{v:'due',l:'截止日优先'},{v:'priority',l:'优先级从高到低'}]" :key="opt.v">
+            <button class="dd-item" type="button" role="option" :aria-selected="sortBy===opt.v"
+                    @click="pickMenu(() => onSortChange(opt.v))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="opt.l"></span>
+            </button>
+          </template>
+        </div>
       </div>
-      <div class="filter-group" x-show="tab==='board'">
+
+      <!-- 看板：类型 Chips -->
+      <div class="filter-group" x-show="tab === 'board'">
         <span class="filter-label">类型</span>
         <div class="filter-chips">
           <template x-for="tr in Object.keys(overview?.trackerCount || {})" :key="tr">
@@ -1093,11 +720,80 @@
                   :aria-pressed="filterTracker==='*'" @click="filterTracker='*'">全部</button>
         </div>
       </div>
-      <div class="toolbar-meta" x-show="tab==='board'" aria-live="polite">
+
+      <div class="toolbar-meta" x-show="tab === 'board'" aria-live="polite">
         <b class="num" x-text="board.total"></b> / <span x-text="overview?.total ?? 0"></span> 项可见
         <span x-show="board.linked" x-cloak>· <b x-text="board.linked"></b> 项挂 MR</span>
       </div>
-      <div class="wb-filter-selection" x-show="search || (tab === 'board' && (filterProject || filterTracker !== '*' || filterStatus || filterAttention))">
+
+      <!-- 近期动态：项目 Dropdown -->
+      <div class="dd" x-show="tab === 'recent'">
+        <button class="dd-trigger" :class="{ 'has-active': Boolean(recentProject) }" type="button" aria-haspopup="listbox"
+                :aria-expanded="isMenuOpen('rec-project')" @click="toggleMenu('rec-project')">
+          <span class="dd-label">项目</span>
+          <span class="dd-val" x-text="recentProjectLabel"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu" role="listbox" x-show="isMenuOpen('rec-project')" x-cloak>
+          <button class="dd-item" type="button" role="option" :aria-selected="!recentProject"
+                  @click="pickMenu(() => { recentProject = ''; })">
+            <svg class="dd-check ic"><use href="#i-check"/></svg>
+            <span class="dd-item-text">所有项目</span>
+          </button>
+          <template x-for="project in recentProjects" :key="project.key">
+            <button class="dd-item" type="button" role="option" :aria-selected="recentProject===project.key"
+                    @click="pickMenu(() => { recentProject = project.key; })">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="project.name"></span>
+              <span class="dd-item-count" x-text="project.count"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <!-- 近期动态：状态 Dropdown -->
+      <div class="dd" x-show="tab === 'recent'">
+        <button class="dd-trigger" :class="{ 'has-active': Boolean(recentStatus) }" type="button" aria-haspopup="listbox"
+                :aria-expanded="isMenuOpen('rec-status')" @click="toggleMenu('rec-status')">
+          <span class="dd-label">状态</span>
+          <span class="dd-val" x-text="recentStatus || '全部状态'"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu" role="listbox" x-show="isMenuOpen('rec-status')" x-cloak>
+          <button class="dd-item" type="button" role="option" :aria-selected="!recentStatus"
+                  @click="pickMenu(() => { recentStatus = ''; })">
+            <svg class="dd-check ic"><use href="#i-check"/></svg>
+            <span class="dd-item-text">全部状态</span>
+          </button>
+          <template x-for="st in recentStatuses" :key="st">
+            <button class="dd-item" type="button" role="option" :aria-selected="recentStatus===st"
+                    @click="pickMenu(() => { recentStatus = st; })">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="st"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <!-- 近期动态：类型 Chips -->
+      <div class="filter-group" x-show="tab === 'recent'">
+        <span class="filter-label">类型</span>
+        <div class="filter-chips">
+          <template x-for="tr in recentTrackers" :key="tr">
+            <button class="filter-chip" type="button" :class="recentTracker===tr ? 'active' : ''"
+                    :aria-pressed="recentTracker===tr" @click="recentTracker = recentTracker===tr ? '*' : tr" x-text="tr"></button>
+          </template>
+          <button class="filter-chip" type="button" :class="recentTracker==='*' ? 'active' : ''"
+                  :aria-pressed="recentTracker==='*'" @click="recentTracker='*'">全部</button>
+        </div>
+      </div>
+
+      <div class="toolbar-meta" x-show="tab === 'recent'" aria-live="polite">
+        <b class="num" x-text="recentFiltered.length"></b> / <span x-text="recent?.total ?? 0"></span> 项可见
+      </div>
+
+      <div class="wb-filter-selection"
+           x-show="tab === 'board' ? (search || filterProject || filterTracker !== '*' || filterStatus || filterAttention) : hasRecentFilters">
         <button class="filter-chip" type="button" x-show="search" @click="clearSearch()"
                 x-text="'搜索：' + search + ' ×'"></button>
         <button class="filter-chip" type="button" x-show="tab === 'board' && filterProject" @click="filterProject = ''"
@@ -1108,6 +804,13 @@
                 x-text="'状态：' + filterStatus + ' ×'"></button>
         <button class="filter-chip" type="button" x-show="tab === 'board' && filterAttention" @click="toggleBoardFilter('filterAttention', filterAttention)"
                 x-text="(attentionShortcuts.find(s => s.key === filterAttention)?.label || '') + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentProject" @click="recentProject = ''"
+                x-text="'项目：' + (recentProjects.find(p => p.key === recentProject)?.name || '') + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentStatus" @click="recentStatus = ''"
+                x-text="'状态：' + recentStatus + ' ×'"></button>
+        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentTracker !== '*'" @click="recentTracker = '*'"
+                x-text="'类型：' + recentTracker + ' ×'"></button>
+        <button class="filter-chip danger" type="button" @click="tab === 'board' ? clearBoardFilters() : clearRecentFilters()">重置全部</button>
       </div>
     </div>
   </template>
@@ -1131,13 +834,15 @@
         <!-- 骨架屏 -->
         <template x-if="loading && !overview">
           <div class="version-block" style="border:0">
-            <div class="status-cols">
-              <template x-for="i in 4" :key="i">
-                <div class="status-col">
-                  <div class="status-col-head"><span class="badge" style="--c:#66717e"><span class="badge-dot"></span>·</span><span>加载中</span></div>
-                  <template x-for="j in 3" :key="j"><div class="skeleton-card"></div></template>
-                </div>
-              </template>
+            <div class="status-cols-wrap">
+              <div class="status-cols">
+                <template x-for="i in 4" :key="i">
+                  <div class="status-col">
+                    <div class="status-col-head"><span class="badge" style="--c:#66717e"><span class="badge-dot"></span>·</span><span>加载中</span></div>
+                    <template x-for="j in 3" :key="j"><div class="skeleton-card"></div></template>
+                  </div>
+                </template>
+              </div>
             </div>
           </div>
         </template>
@@ -1157,73 +862,87 @@
               </h2>
               <div class="version-body" x-show="!isVersionCollapsed(group)" x-collapse>
                 <template x-if="!isVersionCollapsed(group)">
-                  <div class="status-cols">
-                    <template x-for="(issues, statusName) in group.statuses" :key="statusName">
-                      <div class="status-col" :class="['st-' + statusName.replace(/\s+/g,'-'), isColumnCollapsed(group, statusName) ? 'is-collapsed' : '']">
-                        <button class="status-col-head" type="button"
-                                :aria-expanded="!isColumnCollapsed(group, statusName)"
-                                @click="toggleColumn(group, statusName)">
-                          <span class="badge"><span class="badge-dot" aria-hidden="true"></span><span class="num" x-text="issues.length"></span></span>
-                          <span class="col-name" x-text="statusName"></span>
-                          <span class="column-chevron" aria-hidden="true">⌄</span>
-                        </button>
-                        <div class="status-col-body" x-show="!isColumnCollapsed(group, statusName)" x-collapse>
-                          <template x-if="!isColumnCollapsed(group, statusName)">
-                            <div>
-                              <template x-for="issue in issues" :key="issue.id">
-                                <div class="issue-card" :class="'st-' + issue.status.replace(/\s+/g,'-')"
-                                     role="link" tabindex="0" :title="'打开 Redmine #' + issue.id"
-                                     @click="openUrl(issue.url)" @keydown.enter.self.prevent="openUrl(issue.url)">
-                                  <div class="issue-top">
-                                    <span class="tracker-tag" :class="trackerClass(issue.tracker)">
-                                      <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
-                                      <span x-text="issue.tracker"></span>
-                                    </span>
-                                    <span class="prio" :class="'prio-'+issue.priority" x-text="issue.priority"></span>
-                                    <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer" @click.stop x-text="'#' + issue.id"></a>
-                                  </div>
-                                  <div class="issue-subject" x-text="issue.subject"></div>
-                                  <span class="project-label issue-project" x-show="issue.project" :title="issue.project" x-text="issue.project"></span>
-                                  <div class="issue-meta">
-                                    <template x-if="issue.due_date">
-                                      <span class="due" :class="dueClass(issue)" :title="'截止日 ' + issue.due_date">
-                                        <svg class="ic"><use href="#i-cal"/></svg>
-                                        <span class="num" x-text="formatDueDate(issue)"></span>
+                  <div class="status-cols-wrap">
+                    <div class="status-cols" x-init="$nextTick(() => syncTrackFade($el))"
+                         x-effect="board.groups; collapsedColumns; filteredCollapsed; $nextTick(() => syncTrackFade($el))"
+                         @scroll.passive="syncTrackFade($el)">
+                      <template x-for="(issues, statusName) in group.statuses" :key="statusName">
+                        <div class="status-col" :class="['st-' + statusName.replace(/\s+/g,'-'), isColumnCollapsed(group, statusName) ? 'is-collapsed' : '']">
+                          <button class="status-col-head" type="button"
+                                  :title="statusName + '（' + issues.length + ' 项）'"
+                                  :aria-expanded="!isColumnCollapsed(group, statusName)"
+                                  @click="toggleColumn(group, statusName)">
+                            <span class="badge"><span class="badge-dot" aria-hidden="true"></span><span class="num" x-text="issues.length"></span></span>
+                            <span class="col-name" x-text="statusName"></span>
+                            <span class="column-chevron" aria-hidden="true">⌄</span>
+                          </button>
+                          <div class="status-col-body" x-show="!isColumnCollapsed(group, statusName)" x-collapse>
+                            <template x-if="!isColumnCollapsed(group, statusName)">
+                              <div>
+                                <template x-for="issue in issues" :key="issue.id">
+                                  <article class="issue-card" :class="['st-' + issue.status.replace(/\s+/g,'-'), issueUrgencyCardClass(issue)]">
+                                    <div class="issue-top">
+                                      <span class="tracker-tag" :class="trackerClass(issue.tracker)">
+                                        <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
+                                        <span x-text="issue.tracker"></span>
                                       </span>
-                                    </template>
-                                    <span>更新 <span x-text="formatDate(issue.updated_on)"></span></span>
-                                    <span class="done-num num" x-text="issue.done_ratio + '%'"></span>
-                                  </div>
-                                  <div class="progress">
-                                    <i :class="issue.done_ratio>=100 ? 'done' : ''" :style="`width:${issue.done_ratio}%`"></i>
-                                  </div>
-                                  <div class="mr-row" x-show="mrsFor(issue).length" x-cloak>
-                                    <template x-for="mr in visibleMrs(issue)" :key="mr.project_id + '!' + mr.iid">
-                                      <div class="mr-chip" :class="mrChipClass(mr)">
-                                        <button class="mr-main" type="button" @click.stop="openUrl(mr.web_url)" :title="mrTitle(mr)">
-                                          <span class="mr-dot" aria-hidden="true"></span>
-                                          <span class="num" x-text="'!' + mr.iid"></span>
-                                          <span class="mr-state" x-text="mrLabel(mr)"></span>
-                                          <svg class="ic ic-s ic-chat" x-show="mr.has_unresolved_discussions" title="有未解决讨论"><use href="#i-chat"/></svg>
-                                          <svg class="ic ic-s ic-warn" x-show="mr.has_conflicts" title="存在冲突"><use href="#i-warn"/></svg>
-                                        </button>
-                                        <button class="ci-btn" type="button" x-show="mr.state==='opened'"
-                                                :class="ciClass(mr)" :title="ciTitle(mr)"
-                                                @click.stop="onCiClick(mr)" x-html="ciContent(mr)"></button>
-                                      </div>
-                                    </template>
-                                    <button class="mr-chip mr-more" type="button" x-show="mrsFor(issue).length > 4"
-                                            @click.stop="toggleMrExpand(issue)"
-                                            :title="mrExpanded[issue.id] ? '收起' : '展开其余 ' + hiddenMrCount(issue) + ' 个 MR'"
-                                            x-text="mrExpanded[issue.id] ? '收起' : '+' + hiddenMrCount(issue)"></button>
-                                  </div>
-                                </div>
-                              </template>
-                            </div>
-                          </template>
+                                      <span :class="isHighPriority(issue.priority) ? ('prio prio-' + issue.priority) : 'prio-muted'"
+                                            x-text="issue.priority"></span>
+                                      <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer"
+                                         title="打开 Redmine ↗" x-text="'#' + issue.id"></a>
+                                      <button class="card-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
+                                              aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
+                                        <svg class="ic ic-s"><use href="#i-workbench"/></svg>
+                                      </button>
+                                    </div>
+                                    <div class="issue-subject">
+                                      <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
+                                    </div>
+                                    <span class="project-label issue-project"
+                                          x-show="issue.project && (group.name === '（无版本）' || !group.project)"
+                                          :title="issue.project" x-text="issue.project"></span>
+                                    <div class="issue-meta">
+                                      <template x-if="issue.due_date">
+                                        <span class="due" :class="dueClass(issue)" :title="'截止日 ' + issue.due_date">
+                                          <svg class="ic"><use href="#i-cal"/></svg>
+                                          <span class="num" x-text="formatDueDate(issue)"></span>
+                                        </span>
+                                      </template>
+                                      <span>更新 <span x-text="formatDate(issue.updated_on)"></span></span>
+                                      <span class="done-num num" :class="issue.done_ratio >= 100 && 'is-done'"
+                                            x-text="issue.done_ratio >= 100 ? '✓ 100%' : issue.done_ratio + '%'"></span>
+                                    </div>
+                                    <div class="progress" x-show="issue.done_ratio > 0 && issue.done_ratio < 100">
+                                      <i :style="`width:${issue.done_ratio}%`"></i>
+                                    </div>
+                                    <div class="mr-row" x-show="mrsFor(issue).length" x-cloak>
+                                      <template x-for="mr in visibleMrs(issue)" :key="mr.project_id + '!' + mr.iid">
+                                        <div class="mr-chip" :class="mrChipClass(mr)">
+                                          <button class="mr-main" type="button" @click.stop="openUrl(mr.web_url)" :title="mrTitle(mr)">
+                                            <span class="mr-dot" aria-hidden="true"></span>
+                                            <span class="num" x-text="'!' + mr.iid"></span>
+                                            <span class="mr-state" x-text="mrLabel(mr)"></span>
+                                            <svg class="ic ic-s ic-chat" x-show="mr.has_unresolved_discussions" title="有未解决讨论"><use href="#i-chat"/></svg>
+                                            <svg class="ic ic-s ic-warn" x-show="mr.has_conflicts" title="存在冲突"><use href="#i-warn"/></svg>
+                                          </button>
+                                          <button class="ci-btn" type="button" x-show="mr.state==='opened'"
+                                                  :class="ciClass(mr)" :title="ciTitle(mr)"
+                                                  @click.stop="onCiClick(mr)" x-html="ciContent(mr)"></button>
+                                        </div>
+                                      </template>
+                                      <button class="mr-chip mr-more" type="button" x-show="mrsFor(issue).length > 4"
+                                              @click.stop="toggleMrExpand(issue)"
+                                              :title="mrExpanded[issue.id] ? '收起' : '展开其余 ' + hiddenMrCount(issue) + ' 个 MR'"
+                                              x-text="mrExpanded[issue.id] ? '收起' : '+' + hiddenMrCount(issue)"></button>
+                                    </div>
+                                  </article>
+                                </template>
+                              </div>
+                            </template>
+                          </div>
                         </div>
-                      </div>
-                    </template>
+                      </template>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -1238,7 +957,7 @@
             <template x-if="overview.total===0">
               <div>
                 <span class="state-title">当前范围没有任务</span>
-                <span class="state-detail">切换右上角的状态范围后再试</span>
+                <span class="state-detail">切换右上角的状态或时间范围后再试</span>
               </div>
             </template>
             <template x-if="overview.total>0">
@@ -1252,7 +971,7 @@
       </div>
     </template>
 
-    <!-- ══════════ 近期动态 ══════════ -->
+    <!-- ══════════ 近期动态（CSS Grid 精密账本表）══════════ -->
     <template x-if="tab==='recent'">
       <div>
         <template x-if="loading && !recent">
@@ -1267,24 +986,29 @@
             <div class="tl-head">
               <h2>近 <span class="num" x-text="recent.days"></span> 天更新</h2>
               <span class="count" aria-live="polite">
-                <span class="num" x-text="recentFiltered.length"></span><span x-show="search.trim()"> / <span class="num" x-text="recent.total"></span></span> 项
+                <span class="num" x-text="recentFiltered.length"></span><span x-show="hasRecentFilters"> / <span class="num" x-text="recent.total"></span></span> 项
               </span>
               <span class="sync-note" x-text="syncLabel"></span>
             </div>
             <template x-for="day in recentGroups" :key="day.key">
               <section class="tl-day-group">
-                <h3 class="tl-day" x-text="day.label"></h3>
+                <h3 class="tl-day">
+                  <span x-text="day.label"></span>
+                  <span class="tl-day-count" x-text="day.issues.length + ' 项'"></span>
+                </h3>
                 <template x-for="issue in day.issues" :key="issue.id">
-                  <div class="tl-row" role="link" tabindex="0" :title="'打开 Redmine #' + issue.id"
-                       @click="openUrl(issue.url)" @keydown.enter.self.prevent="openUrl(issue.url)">
+                  <div class="tl-row">
                     <span class="tl-date num" x-text="formatSyncTime(issue.updated_on, '—')"></span>
                     <span class="tracker-tag" :class="trackerClass(issue.tracker)">
                       <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
                       <span x-text="issue.tracker"></span>
                     </span>
-                    <span class="tl-id num" x-text="'#' + issue.id"></span>
-                    <span class="project-label tl-project" x-show="issue.project" :title="issue.project" x-text="issue.project"></span>
-                    <span class="tl-subject" x-text="issue.subject"></span>
+                    <a class="tl-id num" :href="issue.url" target="_blank" rel="noreferrer"
+                       title="打开 Redmine ↗" x-text="'#' + issue.id"></a>
+                    <span class="project-label tl-project" x-show="issue.project" :title="issue.project" x-text="issue.project || ''"></span>
+                    <span class="tl-subject">
+                      <button type="button" class="tl-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
+                    </span>
                     <span class="tl-mrs" x-show="mrsFor(issue).length" x-cloak>
                       <template x-for="mr in recentMrs(issue)" :key="mr.project_id + '!' + mr.iid">
                         <button class="mr-mini num" type="button" :class="mrMiniClass(mr)" :title="mrTitle(mr)"
@@ -1293,6 +1017,10 @@
                       <span class="mr-mini" x-show="mrsFor(issue).length > 3" :title="'还有 ' + (mrsFor(issue).length - 3) + ' 个 MR'" x-text="'+' + (mrsFor(issue).length - 3)"></span>
                     </span>
                     <span class="tl-status" :class="'st-' + issue.status.replace(/\s+/g,'-')" x-text="issue.status"></span>
+                    <button class="tl-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
+                            aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
+                      <svg class="ic ic-s"><use href="#i-workbench"/></svg>
+                    </button>
                   </div>
                 </template>
               </section>
@@ -1301,7 +1029,7 @@
               <div class="state-msg">
                 <svg class="ic"><use href="#i-inbox"/></svg>
                 <span class="state-title" x-text="recent.total ? '没有匹配的任务' : '该时间段内没有更新'"></span>
-                <button class="filter-chip" type="button" x-show="recent.total" @click="clearSearch()">清除搜索</button>
+                <button class="filter-chip" type="button" x-show="recent.total && hasRecentFilters" @click="clearRecentFilters()">清除筛选</button>
                 <span class="state-detail" x-show="!recent.total">调整右上角的时间范围后再试</span>
               </div>
             </template>
@@ -1309,6 +1037,168 @@
         </template>
       </div>
     </template>
+  </div>
+
+  <!-- ══ 侧滑详情抽屉（看板 & 近期动态共用）══ -->
+  <div class="drawer-overlay" x-show="drawerEntry" x-cloak @click.self="closeDrawer()">
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="工单详情" x-show="drawerEntry">
+      <template x-for="entry in (drawerEntry ? [drawerEntry] : [])" :key="entry.key">
+        <div class="wb-detail-shell">
+          <div class="drawer-bar">
+            <div class="wb-detail-reference">
+              <span class="wb-ref" x-text="entry.label"></span>
+              <span class="wb-tag" x-show="entry.status" x-text="entry.issue ? entry.status : mrLabel(entry.mrs[0])"></span>
+            </div>
+            <div class="wb-actions">
+              <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+              <button class="filter-chip" type="button" x-show="hasWorkbench && entry.issue"
+                      @click="openIssueInWorkbench(entry.issue)">在工作台打开</button>
+              <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)"
+                      @click="toggleWorkbenchFollow(entry.ref)"
+                      x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
+              <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制给 Codex</button>
+              <button class="modal-close" type="button" aria-label="关闭详情抽屉" @click="closeDrawer()">×</button>
+            </div>
+          </div>
+
+          <div class="drawer-scroll">
+            <header class="wb-detail-head">
+              <h3 x-text="entry.title"></h3>
+              <p class="wb-muted" x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></p>
+              <template x-if="entry.issue">
+                <div class="wb-kv-grid">
+                  <div class="wb-kv" x-show="entry.issue.tracker">
+                    <span class="wb-kv-k">类型</span>
+                    <span class="wb-kv-v">
+                      <span class="tracker-tag" :class="trackerClass(entry.issue.tracker)">
+                        <svg class="ic"><use :href="trackerIcon(entry.issue.tracker)"/></svg>
+                        <span x-text="entry.issue.tracker"></span>
+                      </span>
+                    </span>
+                  </div>
+                  <div class="wb-kv" x-show="entry.issue.priority">
+                    <span class="wb-kv-k">优先级</span>
+                    <span class="wb-kv-v prio" :class="'prio-' + entry.issue.priority" x-text="entry.issue.priority"></span>
+                  </div>
+                  <div class="wb-kv">
+                    <span class="wb-kv-k">截止</span>
+                    <span class="wb-kv-v due" :class="entry.issue.due_date ? dueClass(entry.issue) : 'wb-muted'"
+                          x-text="entry.issue.due_date ? formatDueDate(entry.issue) : '未设置'"></span>
+                  </div>
+                  <div class="wb-kv">
+                    <span class="wb-kv-k">进度</span>
+                    <span class="wb-kv-v wb-kv-progress">
+                      <span class="progress"><i :class="entry.issue.done_ratio >= 100 ? 'done' : ''" :style="`width:${entry.issue.done_ratio || 0}%`"></i></span>
+                      <span class="num" x-text="(entry.issue.done_ratio || 0) + '%'"></span>
+                    </span>
+                  </div>
+                  <div class="wb-kv" x-show="entry.issue.assignee">
+                    <span class="wb-kv-k">指派</span>
+                    <span class="wb-kv-v" x-text="entry.issue.assignee"></span>
+                  </div>
+                  <div class="wb-kv" x-show="entry.issue.updated_on">
+                    <span class="wb-kv-k">更新</span>
+                    <span class="wb-kv-v" x-text="formatDate(entry.issue.updated_on)"></span>
+                  </div>
+                  <div class="wb-kv wb-kv-wide" x-show="entry.issue.branch">
+                    <span class="wb-kv-k">分支</span>
+                    <span class="wb-kv-v">
+                      <code x-text="entry.issue.branch"></code>
+                      <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue.branch)">复制</button>
+                    </span>
+                  </div>
+                </div>
+              </template>
+            </header>
+
+            <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
+                 :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
+              <div class="wb-focus-main">
+                <div>
+                  <p class="wb-focus-label" x-text="entry.group === 'waiting' ? '等待事项' : '下一步'"></p>
+                  <strong x-text="entry.actions[0] || entry.waits[0]"></strong>
+                </div>
+                <template x-if="entry.priorityAction?.kind === 'ci'">
+                  <button class="wb-focus-button" type="button" @click="onCiClick(entry.priorityAction.mr, true)">查看失败项</button>
+                </template>
+                <template x-if="entry.priorityAction?.kind === 'conflict'">
+                  <a class="wb-focus-button" :href="entry.priorityAction.mr.web_url" target="_blank" rel="noreferrer">打开冲突 MR</a>
+                </template>
+                <template x-if="entry.priorityAction?.kind === 'discussion'">
+                  <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
+                          :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
+                </template>
+              </div>
+            </div>
+
+            <section class="wb-detail-section" x-show="entry.mrs.length">
+              <h4>Merge Request</h4>
+              <template x-for="mr in entry.mrs" :key="workbenchMrKey(mr)">
+                <div class="wb-related">
+                  <a class="wb-link" :href="mr.web_url" target="_blank" rel="noreferrer"
+                     x-text="'!' + mr.iid + ' ' + mr.title"></a>
+                  <div class="wb-related-status">
+                    <span class="wb-tag" x-text="mrLabel(mr)"></span>
+                    <span class="wb-tag" :data-tone="mr.pipeline?.status === 'failed' ? 'danger' : ''" x-text="wbPipelineLabel(mr.pipeline?.status)"></span>
+                    <span class="wb-muted" x-show="mr.assignees?.length || mr.author"
+                          x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"></span>
+                  </div>
+                  <p class="wb-branch" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
+                  <div class="wb-actions">
+                    <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
+                    <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
+                    <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
+                            :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
+                  </div>
+                  <template x-if="wb.discussions[workbenchMrKey(mr)]">
+                    <div class="wb-discussion-summary wb-muted">
+                      <span x-text="'未解决讨论 ' + wb.discussions[workbenchMrKey(mr)].length"></span>
+                    </div>
+                  </template>
+                  <template x-for="discussion in (wb.discussions[workbenchMrKey(mr)] || [])" :key="discussion.id">
+                    <a class="wb-discussion" :href="mr.web_url + '#note_' + discussion.id" target="_blank" rel="noreferrer">
+                      <b x-text="wbDiscussionLabel(discussion.state)"></b><span x-text="discussion.excerpt"></span>
+                    </a>
+                  </template>
+                </div>
+              </template>
+            </section>
+
+            <section class="wb-detail-section" x-show="entry.issue?.relations?.length || entry.qa || entry.dependency">
+              <h4>测试与依赖</h4>
+              <div class="wb-related-row" x-show="entry.qa">
+                <a class="wb-link" :href="entry.qa?.url" target="_blank" rel="noreferrer"
+                   x-text="'测试 #' + entry.qa?.id + ' ' + (entry.qa?.subject || '')"></a>
+                <span class="wb-muted" x-text="entry.qa?.status"></span>
+              </div>
+              <div class="wb-related-row" x-show="entry.dependency">
+                <a class="wb-link" :href="entry.dependency?.web_url" target="_blank" rel="noreferrer"
+                   x-text="'前置 !' + entry.dependency?.iid + ' ' + (entry.dependency?.title || '')"></a>
+                <span class="wb-muted" x-text="entry.dependency?.state"></span>
+              </div>
+              <div class="wb-relation-list" x-show="entry.issue?.relations?.length">
+                <template x-for="relation in (entry.issue?.relations || [])" :key="relation.type + ':' + relation.id">
+                  <span class="wb-relation-item">
+                    <a class="wb-link" :href="workbenchIssueUrl(relation.id)" target="_blank" rel="noreferrer"
+                       x-text="'#' + relation.id + ' · ' + relation.type + (workbenchKnownIssue(relation.id)?.status ? ' (' + workbenchKnownIssue(relation.id).status + ')' : '')"></a>
+                  </span>
+                </template>
+              </div>
+            </section>
+
+            <section class="wb-detail-section" x-show="wb.config?.local && worktreesForEntry(entry).length">
+              <h4>本机工作区</h4>
+              <template x-for="tree in worktreesForEntry(entry)" :key="tree.path">
+                <div class="wb-tree">
+                  <code x-text="tree.branch"></code><span x-text="tree.path"></span>
+                  <button class="filter-chip" type="button" @click="copyWorkbenchText(tree.path)">复制路径</button>
+                </div>
+              </template>
+            </section>
+          </div>
+        </div>
+      </template>
+    </aside>
   </div>
 
   <!-- ══ CI 详情弹窗 ══ -->
@@ -1390,7 +1280,7 @@
             <button class="mm-btn" type="button" @click="loadCiModal(true)" :disabled="ciModal.loadingPipeline || ciModal.loadingJobs">
               <svg class="ic ic-s" :class="(ciModal.loadingPipeline || ciModal.loadingJobs) && 'spin'"><use href="#i-refresh"/></svg> 重新查询
             </button>
-            <a class="mm-btn primary" x-show="ciModal.st && ciModal.st.webUrl" :href="ciModal.st.webUrl" target="_blank" rel="noreferrer">打开流水线 ↗</a>
+            <a class="mm-btn primary" x-show="ciModal.st?.webUrl" :href="ciModal.st?.webUrl" target="_blank" rel="noreferrer">打开流水线 ↗</a>
           </div>
         </div>
       </template>
@@ -1399,11 +1289,16 @@
 
   <!-- ══ 页脚 ══ -->
   <footer class="footer">
-    <span>Redmine <span x-text="overview ? overview.total : '—'"></span> 项</span>
-    <span class="dot-sep">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
+    <template x-if="tab === 'workbench'">
+      <span>工作台 <span x-text="wbVisible.length"></span> 项（含参与 MR/近期动态） · Redmine 进行中 <span x-text="overview ? overview.total : '—'"></span> 项</span>
+    </template>
+    <template x-if="tab !== 'workbench'">
+      <span>Redmine <span x-text="overview ? overview.total : '—'"></span> 项</span>
+    </template>
+    <span class="dot-sep" :title="mrStatus?.available && mrStatus.openCount != null ? '含开放 MR ' + mrStatus.openCount + ' 条（全量）' + (mrStatus.truncated ? '及近期历史 100 条' : '及近期历史 MR') : ''">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.7</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1210.9</span>
   </footer>
 </div>
 
@@ -1451,640 +1346,5 @@
 </div>
 <output class="wb-toast" x-show="wb.notice" x-cloak x-text="wb.notice"></output>
 
-<script>
-function calendarDay(date) {
-  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
-}
-
-function dashboard() {
-  const pipelineRequests = new Map();
-  const hasWorkbench = ['127.0.0.1', '[::1]', 'localhost'].includes(location.hostname);
-  const dashboardState = {
-    // ── 数据 ──
-    hasWorkbench,
-    tab: hasWorkbench ? 'workbench' : 'board',
-    viewRequests: {
-      board: { id: 0, loading: false, syncing: false, error: '' },
-      recent: { id: 0, loading: false, syncing: false, error: '' },
-    },
-    mrRequestId: 0,
-    user: null,
-    overview: null,
-    recent: null,
-    mrs: [],
-    mrStatus: null,   // { available, error, count, fetchedAt }
-    pipelines: {},    // 'pid!iid' -> { loading, kind, status, id, ref, sha, duration, finishedAt, webUrl }
-    mrExpanded: {},   // issue.id -> 是否展开全部 MR
-    ciModal: null,
-    _mrIndex: null,
-    board: { groups: [], projects: [], statusCounts: {}, attentionCounts: {}, total: 0, linked: 0 },
-    attentionShortcuts: [
-      { key: 'overdue', label: '已逾期', icon: '#i-warn' },
-      { key: 'due', label: '7 天内到期', icon: '#i-cal' },
-      { key: 'merge', label: '待合并', icon: '#i-mr', needsMr: true },
-      { key: 'draft', label: '草稿 MR', icon: '#i-mr', needsMr: true },
-      { key: 'conflict', label: 'MR 冲突', icon: '#i-warn', needsMr: true },
-      { key: 'discussion', label: '未解决讨论', icon: '#i-chat', needsMr: true },
-    ],
-
-    // ── 偏好（沿用旧 localStorage key，升级不丢折叠偏好）──
-    statusScope: localStorage.getItem('rb_scope') || 'open',
-    recentDays: localStorage.getItem('rb_days') || '7',
-    sortBy: localStorage.getItem('rb_sort') || 'recent',
-    search: '',
-    filterTracker: '*',
-    filterProject: '',
-    filterStatus: '',
-    filterAttention: '',
-    filteredCollapsed: {},
-    collapsed: JSON.parse(localStorage.getItem('rb_collapsed') || '{}'),
-    collapsedColumns: JSON.parse(localStorage.getItem('rb_collapsed_columns') || '{}'),
-    defaultCollapsedStatuses: ['resolved', 'resolve', 'testable'],
-
-    get loading() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].loading; },
-    get syncing() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].syncing; },
-    get error() { return this.viewRequests[this.tab]?.error || ''; },
-
-    async init() {
-      if (location.protocol === 'file:') return;
-      this.api('/api/user').then((u) => { this.user = u; }).catch(() => {});
-      const config = await this.api('/api/workbench/config').catch(() => null);
-      if (config) {
-        this.hasWorkbench = config.enabled ?? this.hasWorkbench;
-        this.tab = this.hasWorkbench ? 'workbench' : 'board';
-        if (this.hasWorkbench) this.wb.config = { ...config, local: config.local ?? true };
-      }
-      this.refreshAll(false);
-      // 自动同步：每 5 分钟，仅页面可见时
-      setInterval(() => {
-        if (document.visibilityState === 'visible') this.refreshAll(false);
-      }, 300000);
-    },
-
-    switchTab(t) {
-      this.tab = t;
-      if (t === 'recent' && !this.recent && !this.syncing) this.loadRecent();
-      if (t === 'board' && !this.overview && !this.syncing) this.loadOverview();
-      if (t === 'workbench' && !this.wb.fetchedAt && !this.syncing) this.refreshWorkbench();
-    },
-
-    updateDashboardProjection() {
-      if (this.tab === 'board') this.board = this.buildBoard();
-      if (this.tab === 'workbench') this.updateWorkbenchProjection();
-    },
-
-    // ── 数据加载 ──
-    loadOverview(force = false) {
-      const query = new URLSearchParams({ status: this.statusScope });
-      if (this.sortBy === 'priority') query.set('sort', 'priority');
-      return this.loadView('board', 'overview', query, force);
-    },
-
-    loadRecent(force = false) {
-      return this.loadView('recent', 'recent', new URLSearchParams({ days: this.recentDays }), force);
-    },
-
-    async loadView(view, field, query, force) {
-      const request = this.viewRequests[view];
-      const id = ++request.id;
-      request.loading = !this[field];
-      request.syncing = true;
-      request.error = '';
-      if (force) query.set('force', '1');
-      try {
-        const data = await this.api('/api/' + field + '?' + query);
-        if (request.id !== id) return;
-        if (view === 'board') this.syncBoardFilters(data);
-        this[field] = data;
-      } catch (e) {
-        if (request.id === id) {
-          request.error = (view === 'board' ? '加载看板失败：' : '加载近期动态失败：') + e.message;
-        }
-      } finally {
-        if (request.id === id) {
-          request.loading = false;
-          request.syncing = false;
-        }
-      }
-    },
-
-    async loadMrs(force = false) {
-      const id = ++this.mrRequestId;
-      try {
-        const data = await this.api('/api/mrs' + (force ? '?force=1' : ''));
-        if (this.mrRequestId !== id) return;
-        this.mrStatus = data;
-        this.mrs = data.mrs || [];
-        this._mrIndex = null;
-      } catch (e) {
-        if (this.mrRequestId === id) this.mrStatus = { available: false, error: e.message, count: 0 };
-      }
-    },
-
-    refreshAll(force) {
-      if (this.syncing) return;
-      if (this.tab === 'workbench') return this.refreshWorkbench(force);
-      this.loadMrs(force);
-      if (this.tab === 'recent') this.loadRecent(force);
-      else this.loadOverview(force);
-    },
-
-    onScopeChange(scope) {
-      this.statusScope = scope;
-      localStorage.setItem('rb_scope', this.statusScope);
-      this.overview = null;
-      this.filteredCollapsed = {};
-      if (scope === 'closed' && ['due', 'overdue'].includes(this.filterAttention)) this.filterAttention = '';
-      this.loadOverview();
-    },
-
-    onDaysChange(days) {
-      this.recentDays = days;
-      localStorage.setItem('rb_days', this.recentDays);
-      this.recent = null;
-      this.loadRecent();
-    },
-
-    onSortChange(sort) {
-      this.sortBy = sort;
-      localStorage.setItem('rb_sort', sort);
-      if (!this.overview || sort === 'priority') {
-        return this.loadOverview();
-      }
-    },
-
-    async api(path) {
-      const res = await fetch(path);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-      return data;
-    },
-
-    globalKeys(e) {
-      if (e.isComposing || this.ciModal || this.wb.searchOpen || this.wb.copyFallback) return;
-      if (this.hasWorkbench && e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey) {
-        e.preventDefault();
-        this.openWorkbenchSearch();
-        return;
-      }
-      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (!this.$refs.search) return;
-      e.preventDefault();
-      this.$refs.search.focus();
-    },
-
-    // ── 搜索与筛选 ──
-    get searchQuery() { return this.search.trim().toLowerCase().replace(/^#(?=\d)/, ''); },
-    matchesSearch(issue, query) {
-      return !query || String(issue.subject || '').toLowerCase().includes(query) || String(issue.id).includes(query);
-    },
-    projectKey(issue) { return String(issue.project_id ?? issue.project ?? ''); },
-
-    syncBoardFilters(overview) {
-      if (!Object.prototype.hasOwnProperty.call(overview.trackerCount, this.filterTracker)) this.filterTracker = '*';
-      if (!Object.prototype.hasOwnProperty.call(overview.statusCount, this.filterStatus)) this.filterStatus = '';
-      if (this.filterProject && !Object.values(overview.grouped).some((statuses) =>
-        Object.values(statuses).some((issues) => issues.some((issue) => this.projectKey(issue) === this.filterProject))
-      )) this.filterProject = '';
-    },
-
-    issueAttention(issue, linkedMrs, today) {
-      const days = this.daysUntilDue(issue.due_date, today);
-      const openTask = this.isOpenTask(issue);
-      const openMrs = linkedMrs.filter((mr) => mr.state === 'opened');
-      return {
-        overdue: openTask && days < 0,
-        due: openTask && days >= 0 && days <= 7,
-        merge: openMrs.some((mr) => !mr.draft),
-        draft: openMrs.some((mr) => mr.draft),
-        conflict: openMrs.some((mr) => mr.has_conflicts),
-        discussion: openMrs.some((mr) => mr.has_unresolved_discussions),
-      };
-    },
-
-    buildBoard() {
-      const overview = this.overview;
-      const groups = new Map();
-      const projects = new Map();
-      const statusCounts = Object.create(null);
-      const attentionCounts = Object.create(null);
-      const today = calendarDay(new Date());
-      const query = this.searchQuery;
-      let total = 0;
-      let linked = 0;
-      for (const status of Object.keys(overview?.statusCount || {})) statusCounts[status] = 0;
-
-      for (const [version, statuses] of Object.entries(overview?.grouped || {})) {
-        for (const [status, issues] of Object.entries(statuses)) {
-          for (const issue of issues) {
-            const project = this.projectKey(issue);
-            if (project) projects.set(project, issue.project || project);
-            if (this.filterProject && this.filterProject !== project) continue;
-            if (this.filterTracker !== '*' && this.filterTracker !== issue.tracker) continue;
-            if (!this.matchesSearch(issue, query)) continue;
-
-            const mrs = this.mrsFor(issue);
-            const attention = this.issueAttention(issue, mrs, today);
-            const matchesStatus = !this.filterStatus || this.filterStatus === status;
-            const matchesAttention = !this.filterAttention || attention[this.filterAttention];
-            if (matchesAttention) statusCounts[status] = (statusCounts[status] || 0) + 1;
-            if (matchesStatus) {
-              for (const [key, matches] of Object.entries(attention)) {
-                if (matches) attentionCounts[key] = (attentionCounts[key] || 0) + 1;
-              }
-            }
-            if (!matchesStatus || !matchesAttention) continue;
-
-            const key = JSON.stringify([project, issue.version_id ?? issue.version ?? version]);
-            if (!groups.has(key)) {
-              groups.set(key, { key, name: version, project: issue.project, statuses: Object.create(null), count: 0 });
-            }
-            const group = groups.get(key);
-            if (!group.statuses[status]) group.statuses[status] = [];
-            group.statuses[status].push(issue);
-            group.count += 1;
-            total += 1;
-            if (mrs.length) linked += 1;
-          }
-        }
-      }
-
-      for (const group of groups.values()) {
-        for (const issues of Object.values(group.statuses)) this.sortIssues(issues);
-      }
-      return {
-        groups: [...groups.values()],
-        projects: [...projects].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
-        statusCounts,
-        attentionCounts,
-        total,
-        linked,
-      };
-    },
-
-    sortIssues(issues) {
-      const sort = this.sortBy;
-      if (sort === 'priority') return;
-      issues.sort((a, b) => {
-        const dueOrder = sort === 'due' ? (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31') : 0;
-        if (dueOrder) return dueOrder;
-        return Date.parse(b.updated_on) - Date.parse(a.updated_on) || b.id - a.id;
-      });
-    },
-
-    get recentFiltered() {
-      const query = this.searchQuery;
-      return (this.recent?.issues || []).filter((issue) => this.matchesSearch(issue, query));
-    },
-
-    get recentGroups() {
-      const now = new Date();
-      const today = calendarDay(now);
-      const groups = new Map();
-      for (const issue of this.recentFiltered) {
-        const date = new Date(issue.updated_on);
-        const day = calendarDay(date);
-        const key = Number.isFinite(day) ? day : 'unknown';
-        if (!groups.has(key)) {
-          const label = key === 'unknown' ? '日期未知' : this.activityDayLabel(date, today - day, now.getFullYear());
-          groups.set(key, { key, label, issues: [] });
-        }
-        groups.get(key).issues.push(issue);
-      }
-      return [...groups.values()];
-    },
-
-    activityDayLabel(date, daysAgo, currentYear) {
-      if (daysAgo === 0) return '今天';
-      if (daysAgo === 1) return '昨天';
-      const year = date.getFullYear() === currentYear ? '' : date.getFullYear() + '年';
-      return `${year}${date.getMonth() + 1}月${date.getDate()}日`;
-    },
-
-    clearSearch() { this.search = ''; this.filteredCollapsed = {}; },
-    clearBoardFilters() {
-      this.clearSearch();
-      this.filterProject = '';
-      this.filterTracker = '*';
-      this.filterStatus = '';
-      this.filterAttention = '';
-    },
-    toggleBoardFilter(field, value) {
-      this[field] = this[field] === value ? '' : value;
-      this.filteredCollapsed = {};
-    },
-    toggleTracker(tr) { this.filterTracker = this.filterTracker === tr ? '*' : tr; },
-    get hasQuickFilter() { return Boolean(this.searchQuery || this.filterStatus || this.filterAttention); },
-    isVersionCollapsed(group) {
-      if (this.hasQuickFilter) return Boolean(this.filteredCollapsed[group.key]);
-      return this.collapsed[group.key] ?? this.collapsed[group.name] ?? false;
-    },
-    toggleCollapse(group) {
-      const collapsed = !this.isVersionCollapsed(group);
-      if (this.hasQuickFilter) {
-        this.filteredCollapsed[group.key] = collapsed;
-      } else {
-        this.collapsed[group.key] = collapsed;
-        localStorage.setItem('rb_collapsed', JSON.stringify(this.collapsed));
-      }
-    },
-    columnKey(groupKey, statusName) {
-      return `${groupKey}::${statusName.trim().toLowerCase()}`;
-    },
-    isColumnCollapsed(group, statusName) {
-      const key = this.columnKey(group.key, statusName);
-      if (this.hasQuickFilter) return Boolean(this.filteredCollapsed[key]);
-      const legacyKey = this.columnKey(group.name, statusName);
-      return this.collapsedColumns[key] ?? this.collapsedColumns[legacyKey]
-        ?? this.defaultCollapsedStatuses.includes(statusName.trim().toLowerCase());
-    },
-    toggleColumn(group, statusName) {
-      const key = this.columnKey(group.key, statusName);
-      const collapsed = !this.isColumnCollapsed(group, statusName);
-      if (this.hasQuickFilter) {
-        this.filteredCollapsed[key] = collapsed;
-      } else {
-        this.collapsedColumns[key] = collapsed;
-        localStorage.setItem('rb_collapsed_columns', JSON.stringify(this.collapsedColumns));
-      }
-    },
-
-    // ── MR 关联（三级匹配：分支名精确 → 标题 Refs/Fix #N → 分支数字 token）──
-    buildMrIndex(mrs) {
-      const byBranch = new Map();
-      const byId = new Map();
-      const put = (map, key, mr) => {
-        if (!map.has(key)) map.set(key, []);
-        map.get(key).push(mr);
-      };
-      for (const mr of mrs) {
-        if (mr.source_branch) put(byBranch, mr.source_branch, mr);
-        for (const id of this.mrRefIds(mr)) put(byId, id, mr);
-      }
-      return { byBranch, byId };
-    },
-    get mrIndex() {
-      if (!this._mrIndex) this._mrIndex = this.buildMrIndex(this.mrs);
-      return this._mrIndex;
-    },
-    mrRefIds(mr) {
-      const ids = new Set();
-      const title = mr.title || '';
-      let m;
-      const reRef = /(?:refs?|fix(?:es|ed)?)\s*#?(\d{3,})/gi;
-      while ((m = reRef.exec(title))) ids.add(m[1]);
-      const reWord = /(?:bug|task)[-_ ]?(\d{4,})/gi;
-      while ((m = reWord.exec(title))) ids.add(m[1]);
-      for (const tok of String(mr.source_branch || '').split(/[^0-9]+/)) {
-        if (tok.length >= 5) ids.add(tok);
-      }
-      return ids;
-    },
-    mrsFor(issue, idx = this.mrIndex) {
-      if (!idx.byBranch.size && !idx.byId.size) return [];
-      const found = new Map();
-      const key = (mr) => mr.project_id + '!' + mr.iid;
-      if (issue.branch && idx.byBranch.has(issue.branch)) {
-        for (const mr of idx.byBranch.get(issue.branch)) found.set(key(mr), mr);
-      }
-      const byId = idx.byId.get(String(issue.id));
-      if (byId) for (const mr of byId) found.set(key(mr), mr);
-      const stateRank = { opened: 0, locked: 1, merged: 2, closed: 3 };
-      return Array.from(found.values()).sort(
-        (a, b) => (stateRank[a.state] ?? 9) - (stateRank[b.state] ?? 9) || (a.updated_at < b.updated_at ? 1 : -1)
-      );
-    },
-    // 卡片默认只展示前 4 个（opened 优先），+N 展开——大父任务可能挂几十个 MR
-    visibleMrs(issue) {
-      const limit = this.mrExpanded[issue.id] ? 200 : 4;
-      return this.mrsFor(issue).slice(0, limit);
-    },
-    hiddenMrCount(issue) {
-      return this.mrsFor(issue).length - this.visibleMrs(issue).length;
-    },
-    toggleMrExpand(issue) {
-      this.mrExpanded[issue.id] = !this.mrExpanded[issue.id];
-    },
-    recentMrs(issue) {
-      return this.mrsFor(issue).slice(0, 3);
-    },
-    mrChipClass(mr) {
-      const stateMap = { opened: 'open', merged: 'merged', closed: 'closed', locked: 'locked' };
-      return (
-        'mr-' + (stateMap[mr.state] || 'open') +
-        (mr.draft ? ' mr-draft' : '') +
-        (mr.has_unresolved_discussions ? ' has-discussions' : '') +
-        (mr.has_conflicts ? ' has-conflict' : '')
-      );
-    },
-    mrMiniClass(mr) {
-      const stateMap = { opened: 's-open', merged: 's-merged', closed: 's-closed', locked: 's-open' };
-      return (
-        (stateMap[mr.state] || 's-open') +
-        (mr.draft ? ' s-draft' : '') +
-        (mr.has_unresolved_discussions ? ' s-discuss' : '') +
-        (mr.has_conflicts ? ' s-conflict' : '')
-      );
-    },
-    mrLabel(mr) {
-      if (mr.state === 'opened') return mr.draft ? 'Draft' : '待合并';
-      return { merged: '已合并', closed: '已关闭', locked: '已锁定' }[mr.state] || mr.state;
-    },
-    mrTitle(mr) {
-      const parts = [mr.title || '', `${mr.source_branch} → ${mr.target_branch}`];
-      if (mr.detailed_merge_status) parts.push(mr.detailed_merge_status);
-      if (mr.has_conflicts) parts.push('存在冲突');
-      if (mr.has_unresolved_discussions) parts.push('有未解决讨论');
-      if (mr.project_path) parts.push(mr.project_path);
-      return parts.join('\n');
-    },
-
-    // ── CI pipeline（点 CI 弹详情窗：pipeline 先展示，job 明细按需异步加载）──
-    pipelineKey(mr) { return mr.project_id + '!' + mr.iid; },
-    onCiClick(mr, failedOnly = false) {
-      this.ciModal = { mr, st: null, jobs: [], loadingPipeline: false, loadingJobs: false, jobsError: '', failedOnly };
-      return this.loadCiModal();
-    },
-    async loadCiModal(force = false) {
-      const modal = this.ciModal;
-      if (!modal || modal.loadingPipeline || modal.loadingJobs) return;
-      modal.loadingPipeline = true;
-      modal.jobs = [];
-      modal.jobsError = '';
-      const pipeline = await this.loadPipeline(modal.mr, force);
-      if (this.ciModal !== modal) return;
-      modal.st = pipeline;
-      modal.loadingPipeline = false;
-      if (!pipeline.id) return;
-
-      modal.loadingJobs = true;
-      try {
-        const q = 'project_id=' + modal.mr.project_id + '&pipeline_id=' + pipeline.id + (force ? '&force=1' : '');
-        const d = await this.api('/api/mr-jobs?' + q);
-        modal.jobs = d.jobs || [];
-      } catch (e) {
-        modal.jobsError = e.message;
-      } finally {
-        modal.loadingJobs = false;
-      }
-    },
-    closeCiModal() { this.ciModal = null; },
-    loadPipeline(mr, force) {
-      const key = this.pipelineKey(mr);
-      const cur = this.pipelines[key];
-      if (pipelineRequests.has(key)) return pipelineRequests.get(key);
-      if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < 60000) return cur;
-      const request = this.fetchPipeline(mr, key, force).finally(() => pipelineRequests.delete(key));
-      pipelineRequests.set(key, request);
-      return request;
-    },
-    async fetchPipeline(mr, key, force) {
-      this.pipelines[key] = { loading: true, kind: 'loading' };
-      try {
-        const q = 'project_id=' + mr.project_id + '&iid=' + mr.iid + (force ? '&force=1' : '');
-        const p = await this.api('/api/mr-pipeline?' + q);
-        const kindMap = {
-          success: 'passed', failed: 'failed',
-          running: 'running', pending: 'running', created: 'running',
-          waiting_for_resource: 'running', preparing: 'running', scheduled: 'running',
-          manual: 'info', canceled: 'info', skipped: 'info', none: 'none',
-        };
-        this.pipelines[key] = {
-          loading: false,
-          kind: kindMap[p.status] || 'unknown',
-          status: p.status,
-          id: p.id || null,
-          ref: p.ref || '',
-          sha: p.sha || '',
-          duration: p.duration ?? null,
-          finishedAt: p.finished_at || null,
-          webUrl: p.web_url || mr.web_url,
-          fetchedAt: Date.parse(p.fetchedAt) || Date.now(),
-        };
-      } catch (e) {
-        this.pipelines[key] = { loading: false, kind: 'error', status: e.message };
-      }
-      return this.pipelines[key];
-    },
-    get jobCounts() {
-      const counts = { failed: 0, running: 0 };
-      for (const job of this.ciModal?.jobs || []) {
-        if (job.status === 'failed') counts.failed += 1;
-        if (job.status === 'running') counts.running += 1;
-      }
-      return counts;
-    },
-    get visibleJobs() {
-      const jobs = this.ciModal?.jobs || [];
-      return this.ciModal?.failedOnly ? jobs.filter((job) => job.status === 'failed') : jobs;
-    },
-    jobStatusLabel(status) {
-      return ({ success: '通过', failed: '失败', running: '运行中', canceled: '已取消', skipped: '已跳过',
-        pending: '等待中', manual: '手动执行' })[status] || status;
-    },
-    jobFailureLabel(reason) {
-      return ({ script_failure: '脚本执行失败', runner_system_failure: 'Runner 系统故障',
-        stuck_or_timeout_failure: '任务卡住或超时', job_execution_timeout: '任务执行超时' })[reason] || reason;
-    },
-    ciClass(mr) {
-      const st = this.pipelines[this.pipelineKey(mr)];
-      return st ? 'ci-' + st.kind : '';
-    },
-    ciContent(mr) {
-      const st = this.pipelines[this.pipelineKey(mr)];
-      if (!st) return 'CI';
-      const iconMap = { loading: 'i-clockrun', passed: 'i-check', failed: 'i-x', running: 'i-clockrun', info: 'i-dash', none: 'i-dash', error: 'i-warn' };
-      const labelMap = { passed: '通过', failed: '失败', running: '运行中', info: '跳过', none: '无CI', error: '查询失败' };
-      const use = iconMap[st.kind] || 'i-dash';
-      const label = labelMap[st.kind] || '';
-      return `<svg class="ic"><use href="#${use}"/></svg>` + (label ? `<span>${label}</span>` : '');
-    },
-    ciTitle(mr) {
-      const st = this.pipelines[this.pipelineKey(mr)];
-      if (!st) return '查看 CI 详情';
-      if (st.loading) return 'CI 查询中…';
-      return 'CI ' + this.ciStateLabel(st) + ' · 点击查看详情';
-    },
-    ciStateLabel(st) {
-      if (!st || st.loading) return '查询中…';
-      return ({ passed: '通过', failed: '失败', running: '运行中', info: '跳过/取消', none: '无流水线', error: '查询失败', unknown: '未知' })[st.kind] || '未知';
-    },
-    jobStatusClass(s) {
-      return ({ success: 'job-ok', failed: 'job-fail', running: 'job-run' })[s] || 'job-wait';
-    },
-    jobIcon(s) {
-      return ({ success: '#i-check', failed: '#i-x', running: '#i-clockrun', skipped: '#i-dash', canceled: '#i-dash', manual: '#i-dash' })[s] || '#i-clockrun';
-    },
-    formatDuration(sec) {
-      const s = Math.round(sec);
-      const m = Math.floor(s / 60);
-      return m > 0 ? `${m} 分 ${s % 60} 秒` : `${s} 秒`;
-    },
-
-    // ── 展示辅助 ──
-    trackerClass(t) {
-      return ({ Bug: 't-bug', Task: 't-task', Feature: 't-feature', Patch: 't-patch' })[t] || 't-task';
-    },
-    trackerIcon(t) {
-      return ({ Bug: '#i-bug', Task: '#i-task', Feature: '#i-feature', Patch: '#i-patch' })[t] || '#i-task';
-    },
-    openUrl(url) { if (url) window.open(url, '_blank', 'noreferrer'); },
-
-    daysUntilDue(date, today = calendarDay(new Date())) {
-      if (!date) return Infinity;
-      return Date.parse(date + 'T00:00:00Z') / 86400000 - today;
-    },
-    isOpenTask(issue) {
-      return this.statusScope !== 'closed' && (issue.is_closed === false || (issue.is_closed == null && this.statusScope === 'open'));
-    },
-    dueClass(issue) {
-      if (!this.isOpenTask(issue)) return '';
-      const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return 'due-overdue';
-      if (days <= 7) return 'due-soon';
-      return '';
-    },
-    formatDueDate(issue) {
-      if (!this.isOpenTask(issue)) return issue.due_date;
-      const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return `已逾期 ${-days} 天`;
-      if (days === 0) return '今天到期';
-      if (days === 1) return '明天到期';
-      if (days <= 7) return `${days} 天后到期`;
-      return issue.due_date;
-    },
-    formatDate(s) {
-      if (!s) return '';
-      const d = new Date(s);
-      const now = new Date();
-      const diff = calendarDay(now) - calendarDay(d);
-      if (diff === 0) return '今天';
-      if (diff === 1) return '昨天';
-      if (diff > 1 && diff < 7) return diff + ' 天前';
-      return `${d.getMonth() + 1}/${d.getDate()}`;
-    },
-    formatDateTime(s) {
-      if (!s) return '';
-      const d = new Date(s);
-      return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    },
-    formatSyncTime(s, fallback = '等待') {
-      if (!s) return fallback;
-      const d = new Date(s);
-      if (!Number.isFinite(d.getTime())) return fallback;
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    },
-    get syncLabel() {
-      const main = this.tab === 'recent' ? this.recent : this.overview;
-      const t1 = main ? this.formatSyncTime(main.fetchedAt) : '—';
-      const t2 = this.mrStatus ? this.formatSyncTime(this.mrStatus.fetchedAt) : '—';
-      return '同步 ' + t1 + (t2 !== '—' ? ' · MR ' + t2 : '');
-    },
-  };
-  return Object.defineProperties(dashboardState, Object.getOwnPropertyDescriptors(workbench()));
-}
-</script>
 </body>
 </html>

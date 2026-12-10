@@ -4,25 +4,59 @@ const WORKBENCH_STORAGE = 'rb_workbench_v1';
 const ACTIVE_PIPELINES = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
 const MERGE_CHECKS = new Set(['checking', 'approvals_syncing', 'unchecked', 'preparing']);
 const WORKBENCH_GROUPS = [
-  { key: 'action', label: '我来处理', empty: '这里没有需要处理的事项', limit: 8 },
-  { key: 'waiting', label: '等待跟进', empty: '这里没有等待跟进的事项', limit: 6 },
-  { key: 'done', label: '已完成', empty: '当前范围没有已完成事项', limit: 4 },
+  { key: 'action', label: '我来处理', empty: '这里没有需要处理的事项', limit: 12 },
+  { key: 'waiting', label: '等待跟进', empty: '这里没有等待跟进的事项', limit: 10 },
+  { key: 'done', label: '已完成', empty: '当前范围没有已完成事项', limit: 8 },
 ];
 const WORKBENCH_TAGS = {
   ci: { label: 'CI 失败', tone: 'danger' },
   conflict: { label: '冲突', tone: 'danger' },
+  overdue: { label: '已逾期', tone: 'danger' },
   rebase: { label: '待变基', tone: 'attention' },
   review: { label: '待改动', tone: 'attention' },
   discussion: { label: '待讨论', tone: 'attention' },
   peerReview: { label: '待评审', tone: 'attention' },
+  dueSoon: { label: '临期', tone: 'attention' },
+  urgent: { label: '高优', tone: 'attention' },
   draft: { label: '待转正式', tone: 'attention' },
   task: { label: '待推进', tone: 'neutral' },
   running: { label: 'CI 运行中', tone: 'waiting' },
   merge: { label: '待合入', tone: 'waiting' },
   test: { label: '待测试', tone: 'waiting' },
+  hold: { label: '已挂起', tone: 'waiting' },
   dependency: { label: '等前置', tone: 'waiting' },
   check: { label: '待核对', tone: 'neutral' },
 };
+const WB_PRIORITY_RANKS = {
+  immediate: 5, '立刻': 5,
+  urgent: 4, '紧急': 4,
+  high: 3, '高': 3,
+  normal: 2, '普通': 2,
+  low: 1, '低': 1,
+};
+
+function wbCalendarDay(date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+}
+
+function wbDaysUntilDue(date, today = wbCalendarDay(new Date())) {
+  if (!date) return Infinity;
+  const ts = Date.parse(date + 'T00:00:00Z');
+  if (!Number.isFinite(ts)) return Infinity;
+  return ts / 86400000 - today;
+}
+
+function wbPriorityRank(priority) {
+  return WB_PRIORITY_RANKS[String(priority || '').trim().toLowerCase()] || 0;
+}
+
+function wbRowSeverity(entry) {
+  if (!entry) return '';
+  if (entry.urgency >= 3) return 'danger';
+  if (entry.urgency >= 1.5 || entry.priorityRank >= 4) return 'warn';
+  if (entry.group === 'waiting' || entry.mrs?.some((mr) => mr.state === 'opened')) return 'flow';
+  return '';
+}
 const MR_ROLE_LABELS = { author: '创建', assignee: '指派', reviewer: '评审', contributor: '有提交' };
 const MERGE_BLOCKERS = {
   not_approved: '等待审批',
@@ -98,12 +132,18 @@ function workbenchEntry(issue, mrs, related, meta) {
   const addWait = (key, reason) => { waitTags.add(key); waits.push(reason); };
   const open = mrs.filter((mr) => mr.state === 'opened');
   const closed = issue && (issue.is_closed === true || meta.closed === true);
+  const isHold = Boolean(issue && /^on[\s_-]?hold$/i.test(issue.status));
+  const dueDays = issue ? wbDaysUntilDue(issue.due_date) : Infinity;
+  const priorityRank = issue ? wbPriorityRank(issue.priority) : 0;
   const dependency = related.dependency;
   const qa = related.qa;
   const blocked = related.dependencyRef && dependency?.state !== 'merged';
   if (blocked) {
     addWait('dependency', dependency?.state === 'closed' ? '前置 MR 已关闭，需确认替代方案'
       : dependency ? '等待前置 MR 合入' : '等待核实前置 MR');
+  }
+  if (!closed && isHold) {
+    addWait('hold', '工单已挂起（On Hold）');
   }
   for (const mr of open) {
     const label = '!' + mr.iid + ' ';
@@ -135,17 +175,28 @@ function workbenchEntry(issue, mrs, related, meta) {
     }
     if ((status === 'canceled' || status === 'manual') && !blocked) actions.push(label + '确认 CI 是否需要继续');
   }
+  if (issue && !closed && !isHold && !/^(testable|resolved|verified)$/i.test(issue.status)) {
+    if (dueDays < 0) {
+      attention.push({ kind: 'overdue', rank: 2.5, text: '已逾期 ' + (-dueDays) + ' 天' });
+    } else if (dueDays >= 0 && dueDays <= 7) {
+      attention.push({
+        kind: 'dueSoon',
+        rank: 1.5,
+        text: dueDays === 0 ? '今天到期' : dueDays === 1 ? '明天到期' : dueDays + ' 天后到期',
+      });
+    }
+  }
   attention.sort((a, b) => b.rank - a.rank);
   actions.unshift(...attention.map((item) => item.text));
   if (related.qaRef && !qa) addWait('test', '等待核实测试工单');
   if (qa && qa.is_closed !== true && !/^(resolved|verified|closed)$/i.test(qa.status)) {
     addWait('test', '测试工单 #' + qa.id + ' · ' + (qa.status || '状态未知'));
   }
-  if (issue && !closed && !open.length && !qa && !blocked) {
+  if (issue && !closed && !isHold && !open.length && !qa && !blocked) {
     if (/^(testable|resolved|verified)$/i.test(issue.status)) addWait('test', '等待测试或核对验收');
     else actions.push(mrs.some((mr) => mr.state === 'merged') ? '代码已合入，核对交付状态' : '推进工单');
   }
-  if (issue && !closed && open.every((mr) => !mr.draft) && !actions.length && !waits.length) actions.push('核对交付状态');
+  if (issue && !closed && !isHold && open.every((mr) => !mr.draft) && !actions.length && !waits.length) actions.push('核对交付状态');
   if (open.length && !actions.length && !waits.length) {
     actions.push(open.every((mr) => mr.draft) ? '继续准备 Draft MR' : '核对合入条件');
   }
@@ -156,7 +207,8 @@ function workbenchEntry(issue, mrs, related, meta) {
   const urgency = priorityAction?.rank || 0;
   const group = actions.length ? 'action' : waits.length ? 'waiting' : 'done';
   const tags = group === 'action' ? new Set(attention.length ? attention.map((item) => item.kind)
-    : [reviewAction ? 'peerReview' : !blocked && open.some((mr) => mr.draft && mr.pipeline?.status === 'success') ? 'draft' : 'task']) : waitTags;
+    : [reviewAction ? 'peerReview' : !blocked && open.some((mr) => mr.draft && mr.pipeline?.status === 'success') ? 'draft' : 'task']) : new Set(waitTags);
+  if (!closed && !isHold && priorityRank >= 4) tags.add('urgent');
   const updated = [issue?.updated_on, ...mrs.map((mr) => mr.updated_at)].reduce((latest, time) =>
     Math.max(latest, Date.parse(time) || 0), 0);
   return {
@@ -170,9 +222,11 @@ function workbenchEntry(issue, mrs, related, meta) {
     url: issue?.url || mrs[0]?.web_url || '',
     status: issue?.status || mrs[0]?.state || '',
     updated,
+    dueDays,
+    priorityRank,
     urgency,
     priorityAction,
-    tags: [...tags].map((key) => ({ key, ...WORKBENCH_TAGS[key] })),
+    tags: [...tags].filter((key) => WORKBENCH_TAGS[key]).map((key) => ({ key, ...WORKBENCH_TAGS[key] })),
     roles: [...new Set(mrs.flatMap((mr) => mr.roles || []))],
     mine: meta.mine,
     followed: meta.followed,
@@ -225,7 +279,9 @@ function workbench() {
       roleMrs: [], commitMrs: [], commitBusy: false, commitInfo: '',
       entries: [], visible: [], active: null,
       loading: false, fetchedAt: '', error: '', notice: '', failedSources: [], remaining: 0,
-      scope: 'all', project: '', version: '', role: '', viewId: '', viewName: '', saveViewOpen: false,
+      scope: 'all', project: '', version: '', role: '', search: '',
+      sort: (typeof localStorage !== 'undefined' && localStorage.getItem('rb_wb_sort')) || 'urgency',
+      viewId: '', viewName: '', saveViewOpen: false,
       selected: '', section: 'queue', queue: 'action', tag: '', expanded: {}, worktrees: [], worktreeErrors: [],
       linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
       discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {},
@@ -270,6 +326,10 @@ function workbench() {
         else wb.failedSources.push(configResult.reason.message);
         if (issuesResult.status === 'fulfilled') {
           wb.mine = Object.values(issuesResult.value.grouped).flatMap((status) => Object.values(status).flat());
+          if (this.statusScope === 'open') {
+            this.syncBoardFilters(issuesResult.value);
+            this.overview = issuesResult.value;
+          }
         } else wb.failedSources.push('Redmine 工单读取失败');
         if (recentResult.status === 'fulfilled') wb.recent = recentResult.value.issues;
         else wb.failedSources.push('近 14 天的工单读取失败');
@@ -315,6 +375,7 @@ function workbench() {
       } finally {
         wb.remaining = 0;
         wb.loading = false;
+        this.$nextTick(() => this.autoLoadActiveDiscussions());
       }
     },
 
@@ -432,7 +493,27 @@ function workbench() {
           entries.push(workbenchEntry(null, [mr], this.wbRelations(key), { mine: false, followed: followed.has(key), inQueue }));
         }
       }
-      return entries.sort((a, b) => b.urgency - a.urgency || b.updated - a.updated);
+      return entries;
+    },
+
+    wbSortEntries(entries) {
+      const sort = this.wb.sort || 'urgency';
+      return [...entries].sort((a, b) => {
+        if (sort === 'due') {
+          const da = Number.isFinite(a.dueDays) ? a.dueDays : Infinity;
+          const db = Number.isFinite(b.dueDays) ? b.dueDays : Infinity;
+          if (da !== db) return da - db;
+          return b.urgency - a.urgency || b.updated - a.updated;
+        }
+        if (sort === 'priority') {
+          if (b.priorityRank !== a.priorityRank) return b.priorityRank - a.priorityRank;
+          return b.urgency - a.urgency || b.updated - a.updated;
+        }
+        if (sort === 'recent') {
+          return b.updated - a.updated;
+        }
+        return b.urgency - a.urgency || b.priorityRank - a.priorityRank || b.updated - a.updated;
+      });
     },
 
     wbRelations(key) {
@@ -446,29 +527,85 @@ function workbench() {
 
     updateWorkbenchProjection() {
       const wb = this.wb;
-      const entries = this.buildWorkbenchEntries();
-      const visible = entries.filter((entry) => entry.inQueue
-        && (wb.scope === 'all' || (wb.scope === 'mine' ? entry.mine : entry.followed))
-        && (!wb.project || wb.project === entry.projectKey)
-        && (!wb.version || wb.version === entry.versionKey)
-        && (!wb.role || entry.roles.includes(wb.role)));
+      const entries = this.wbSortEntries(this.buildWorkbenchEntries());
+      const query = wb.search.trim().toLowerCase().replace(/^#(?=\d)/, '');
+      const visible = entries.filter((entry) => {
+        if (!entry.inQueue) return false;
+        if (wb.scope !== 'all' && !(wb.scope === 'mine' ? entry.mine : entry.followed)) return false;
+        if (wb.project && wb.project !== entry.projectKey) return false;
+        if (wb.version && wb.version !== entry.versionKey) return false;
+        if (wb.role && !entry.roles.includes(wb.role)) return false;
+        if (query) {
+          const mrTokens = entry.mrs.flatMap((mr) => ['!' + mr.iid, mr.title, mr.source_branch, mr.project_path]);
+          const hay = [
+            entry.label, entry.issue?.id, entry.title, entry.project, entry.version,
+            entry.issue?.branch, ...mrTokens,
+          ].filter(Boolean).join(' ').toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
       wb.entries = entries;
       wb.visible = visible;
       wb.active = wb.selected ? entries.find((entry) => entry.key === wb.selected) || null
         : visible.find((entry) => entry.group === wb.queue && (!wb.tag || entry.tags.some((tag) => tag.key === wb.tag))) || null;
     },
     get wbProjects() {
-      return [...new Map(this.wb.entries.filter((entry) => entry.inQueue && entry.project)
-        .map((entry) => [entry.projectKey, entry.project]))]
-        .map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+      const unique = new Map();
+      const counts = new Map();
+      for (const entry of this.wb.entries) {
+        if (!entry.inQueue || !entry.project) continue;
+        if (!unique.has(entry.projectKey)) unique.set(entry.projectKey, entry.project);
+        counts.set(entry.projectKey, (counts.get(entry.projectKey) || 0) + 1);
+      }
+      return [...unique].map(([key, label]) => ({ key, label, count: counts.get(key) || 0 }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
     },
     get wbVersions() {
       const entries = this.wb.entries.filter((entry) => entry.inQueue && entry.versionKey && (!this.wb.project || entry.projectKey === this.wb.project));
-      return [...new Map(entries.map((entry) => [entry.versionKey, entry.version]))]
-        .map(([key, label]) => ({ key, label }));
+      const unique = new Map();
+      const nameCount = new Map();
+      const counts = new Map();
+      for (const entry of entries) {
+        counts.set(entry.versionKey, (counts.get(entry.versionKey) || 0) + 1);
+        if (!unique.has(entry.versionKey)) {
+          unique.set(entry.versionKey, { version: entry.version, project: entry.project });
+          nameCount.set(entry.version, (nameCount.get(entry.version) || 0) + 1);
+        }
+      }
+      return [...unique.entries()].map(([key, info]) => ({
+        key,
+        count: counts.get(key) || 0,
+        label: !this.wb.project && (nameCount.get(info.version) || 0) > 1 && info.project
+          ? `${info.version} (${info.project})`
+          : info.version,
+      })).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true }));
     },
     get wbVisible() { return this.wb.visible; },
     get wbActiveEntry() { return this.wb.active; },
+    get wbExtraFilterCount() {
+      return (this.wb.scope !== 'all' ? 1 : 0) + (this.wb.role ? 1 : 0) + (this.wb.viewId ? 1 : 0);
+    },
+    get wbActiveList() {
+      const group = this.wbQueueGroups.find((item) => item.key === this.wb.queue);
+      return group ? group.entries : [];
+    },
+    wbRowSeverity(entry) {
+      return wbRowSeverity(entry);
+    },
+    stepWorkbench(delta) {
+      const list = this.wbActiveList;
+      if (!list.length) return;
+      const curKey = this.wbActiveEntry?.key;
+      const idx = list.findIndex((item) => item.key === curKey);
+      const nextIdx = idx === -1 ? 0 : Math.min(Math.max(idx + delta, 0), list.length - 1);
+      const target = list[nextIdx];
+      if (!target || target.key === curKey) return;
+      this.selectWorkbench(target);
+      this.$nextTick(() => {
+        document.querySelector('.wb-row.wb-selected')?.scrollIntoView({ block: 'nearest' });
+      });
+    },
     get wbFilterTags() {
       const counts = new Map();
       for (const entry of this.wbVisible) {
@@ -484,10 +621,8 @@ function workbench() {
         const matches = entries.filter((entry) => entry.group === group.key);
         const filtered = group.key === this.wb.queue && this.wb.tag
           ? matches.filter((entry) => entry.tags.some((tag) => tag.key === this.wb.tag)) : matches;
-        const expanded = Boolean(this.wb.expanded[group.key]);
         const blocked = matches.filter((entry) => entry.urgency >= 3).length;
-        return { ...group, total: matches.length, filtered: filtered.length, blocked, expanded,
-          entries: expanded ? filtered : filtered.slice(0, group.limit) };
+        return { ...group, total: matches.length, filtered: filtered.length, blocked, entries: filtered };
       });
     },
     showWorkbenchQueue(key) {
@@ -497,6 +632,26 @@ function workbench() {
       }
       this.wb.queue = key;
       this.wb.section = 'queue';
+      this.$nextTick(() => this.autoLoadActiveDiscussions());
+    },
+    setWorkbenchSort(sort) {
+      this.wb.sort = sort;
+      try { localStorage.setItem('rb_wb_sort', sort); } catch {}
+    },
+    get hasWorkbenchFilters() {
+      const wb = this.wb;
+      return Boolean(wb.search.trim() || wb.scope !== 'all' || wb.project || wb.version || wb.role || wb.tag);
+    },
+    clearWorkbenchFilters() {
+      const wb = this.wb;
+      wb.search = '';
+      wb.scope = 'all';
+      wb.project = '';
+      wb.version = '';
+      wb.role = '';
+      wb.viewId = '';
+      wb.tag = '';
+      wb.selected = '';
     },
     filterWorkbenchTag(key) {
       this.wb.tag = this.wb.tag === key ? '' : key;
@@ -508,11 +663,13 @@ function workbench() {
     },
     toggleWorkbenchQueue(key) { this.wb.expanded[key] = !this.wb.expanded[key]; },
     get wbFailedLookups() { return Object.values(this.wb.failures); },
-    get wbVisibleWorktrees() {
-      const entry = this.wbActiveEntry;
+    worktreesForEntry(entry) {
       if (!entry) return [];
       const branches = new Set([entry.issue?.branch, ...entry.mrs.map((mr) => mr.source_branch)].filter(Boolean));
       return this.wb.worktrees.filter((tree) => branches.has(tree.branch));
+    },
+    get wbVisibleWorktrees() {
+      return this.worktreesForEntry(this.wbActiveEntry);
     },
 
     selectWorkbench(entry) {
@@ -529,8 +686,33 @@ function workbench() {
       if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
         this.$nextTick(() => this.$refs.wbDetail?.scrollIntoView({ block: 'start' }));
       } else {
-        this.$nextTick(() => { if (this.$refs.wbDetail) this.$refs.wbDetail.scrollTop = 0; });
+        this.$nextTick(() => {
+          const scroll = this.$refs.wbDetail?.querySelector('.wb-detail-scroll');
+          if (scroll) scroll.scrollTop = 0;
+          else if (this.$refs.wbDetail) this.$refs.wbDetail.scrollTop = 0;
+        });
       }
+      this.$nextTick(() => this.autoLoadActiveDiscussions());
+    },
+
+    autoLoadActiveDiscussions(entry = this.wbActiveEntry) {
+      if (!entry || !entry.mrs?.length) return;
+      for (const mr of entry.mrs) {
+        if (mr.state !== 'opened' || !mr.has_unresolved_discussions) continue;
+        const key = refKey(mrRef(mr));
+        if (this.wb.discussions[key] === undefined && !this.wb.discussionBusy[key] && !this.wb.discussionErrors[key]) {
+          this.loadWorkbenchDiscussions(mr, false);
+        }
+      }
+    },
+
+    workbenchKnownIssue(id) {
+      const target = String(id || '').trim();
+      if (!target) return null;
+      return this.wb.items['issue:' + target]
+        || this.wb.mine.find((item) => String(item.id) === target)
+        || this.wb.recent.find((item) => String(item.id) === target)
+        || null;
     },
 
     isWorkbenchFollowed(ref) { return this.wb.state.follows.some((item) => refKey(item) === refKey(ref)); },
@@ -641,6 +823,14 @@ function workbench() {
       wb.selected = '';
       wb.tag = '';
     },
+    deleteWorkbenchView(id) {
+      const wb = this.wb;
+      if (!id) return;
+      wb.state.views = wb.state.views.filter((item) => item.id !== id);
+      if (wb.viewId === id) wb.viewId = '';
+      this.persistWorkbench();
+      this.setWorkbenchNotice('已删除视图');
+    },
     get wbSnapshotKey() {
       const { scope, project, version, role } = this.wb;
       return JSON.stringify(role ? [scope, project, version, role] : [scope, project, version]);
@@ -676,12 +866,30 @@ function workbench() {
 
     async copyWorkbenchText(text) {
       try {
-        await navigator.clipboard.writeText(text);
-        this.setWorkbenchNotice('已复制');
-      } catch {
-        this.wb.copyFallback = text;
-        this.$nextTick(() => this.$refs.wbCopyText?.select());
-      }
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          this.setWorkbenchNotice('已复制');
+          return;
+        }
+      } catch {}
+      // HTTP 局域网非安全上下文下使用离屏 textarea + execCommand 静默兜底
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.setAttribute('readonly', '');
+        el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+        document.body.appendChild(el);
+        el.select();
+        el.setSelectionRange(0, el.value.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(el);
+        if (ok) {
+          this.setWorkbenchNotice('已复制');
+          return;
+        }
+      } catch {}
+      this.wb.copyFallback = text;
+      this.$nextTick(() => this.$refs.wbCopyText?.select());
     },
     copyWorkbenchContext(entry) {
       const lines = [entry.label + ' ' + entry.title, entry.url, entry.status && 'Redmine / MR 状态：' + entry.status];
@@ -689,7 +897,7 @@ function workbench() {
         lines.push('MR !' + mr.iid + ' ' + mr.web_url + ' · ' + (mr.source_branch || '分支未知') + ' → ' + mr.target_branch
           + (mr.pipeline?.status ? ' · CI ' + mr.pipeline.status : ''));
       }
-      for (const tree of this.wbVisibleWorktrees) lines.push('工作区：' + tree.path + ' · ' + tree.branch);
+      for (const tree of this.worktreesForEntry(entry)) lines.push('工作区：' + tree.path + ' · ' + tree.branch);
       if (entry.qa) lines.push('测试工单：' + entry.qa.url + ' · ' + entry.qa.status);
       if (entry.dependency) lines.push('前置 MR：' + entry.dependency.web_url + ' · ' + entry.dependency.state);
       lines.push(...entry.actions.map((reason) => '待处理：' + reason), ...entry.waits.map((reason) => '等待：' + reason));
@@ -807,4 +1015,8 @@ function workbench() {
       }
     },
   };
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity };
 }

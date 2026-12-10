@@ -34,7 +34,7 @@ const REDMINE_CONCURRENCY = 6; // 分页并发上限
 const OVERVIEW_CACHE_TTL = 60_000; // Redmine 聚合缓存
 const MR_CACHE_TTL = 120_000; // GitLab MR 列表缓存
 const PIPELINE_CACHE_TTL = 60_000; // 单个 MR pipeline 按需缓存
-const BRANCH_CF_ID = 56; // Redmine「分支名称」自定义字段
+const BRANCH_CF_ID = parseInt(process.env.REDMINE_BRANCH_CF_ID || '56', 10) || 56; // Redmine「分支名称」自定义字段
 
 if (!REDMINE_URL || !REDMINE_API_KEY) {
   console.error('\n[错误] 未配置 Redmine：需要 REDMINE_URL 和 REDMINE_API_KEY。');
@@ -326,11 +326,10 @@ async function withCache(key, ttl, force, producer) {
 // 响应工具
 // ────────────────────────────────────────────────────────────
 
-function sendJson(res, statusCode, data, allowCrossOrigin = true) {
+function sendJson(res, statusCode, data) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    ...(allowCrossOrigin ? { 'Access-Control-Allow-Origin': '*' } : {}),
     'Cache-Control': 'no-store',
   });
   res.end(body);
@@ -459,8 +458,9 @@ function simplifyMr(mr) {
 }
 
 /**
- * 我创建的 MR（近 100 条有更新的，含 opened + 近期 merged/closed）。
- * 前端按 issue 分支名 / Refs #N 引用 / 分支数字 token 三级匹配。
+ * 我创建的 MR：
+ * - state=opened 全量分页拉取，避免开放 MR 被近期已合并 MR 挤出前 100 条
+ * - state=all 拉取近期 100 条（含近期 merged/closed），合并去重后按 updated_at 倒序
  */
 async function fetchMyMrs() {
   if (!GITLAB_URL || !GITLAB_TOKEN) {
@@ -469,19 +469,44 @@ async function fetchMyMrs() {
       error: '未配置 GitLab（设置 GITLAB_URL / GITLAB_TOKEN 环境变量，或 glab CLI 登录后自动识别）',
       mrs: [],
       count: 0,
+      openCount: 0,
+      truncated: false,
       fetchedAt: new Date().toISOString(),
     };
   }
-  const data = await gitlabGet('/merge_requests', {
-    scope: 'created_by_me',
-    state: 'all',
-    order_by: 'updated_at',
-    per_page: 100,
-  });
-  const mrs = (Array.isArray(data) ? data : []).map(simplifyMr);
+  const [opened, recent] = await Promise.all([
+    gitlabGetPages('/merge_requests', {
+      scope: 'created_by_me',
+      state: 'opened',
+      order_by: 'updated_at',
+      sort: 'desc',
+    }),
+    gitlabGet('/merge_requests', {
+      scope: 'created_by_me',
+      state: 'all',
+      order_by: 'updated_at',
+      sort: 'desc',
+      per_page: 100,
+    }),
+  ]);
+  const merged = new Map();
+  // opened 全量结果优先写入，确保其状态字段最新
+  for (const mr of Array.isArray(opened) ? opened : []) {
+    merged.set(`${mr.project_id}!${mr.iid}`, mr);
+  }
+  for (const mr of Array.isArray(recent) ? recent : []) {
+    const key = `${mr.project_id}!${mr.iid}`;
+    if (!merged.has(key)) merged.set(key, mr);
+  }
+  const mrs = [...merged.values()]
+    .map(simplifyMr)
+    .sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+  const openCount = mrs.filter((mr) => mr.state === 'opened').length;
   return {
     available: true,
     count: mrs.length,
+    openCount,
+    truncated: Array.isArray(recent) && recent.length >= 100,
     mrs,
     fetchedAt: new Date().toISOString(),
   };
@@ -491,23 +516,39 @@ async function fetchMyMrs() {
 // API 接口
 // ────────────────────────────────────────────────────────────
 
-/** GET /api/overview?status=open|closed|*&sort=priority&force=1 — 我的 issue 按版本+状态分组 */
+function resolveOverviewDays(statusScope, rawDays) {
+  if (rawDays === 'all' || rawDays === '0') return 'all';
+  const parsed = parseInt(rawDays, 10);
+  if (statusScope === 'open') {
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 3650) : 'all';
+  }
+  if (rawDays === undefined || rawDays === '') return 90;
+  return Math.min(Math.max(Number.isFinite(parsed) ? parsed : 90, 1), 3650);
+}
+
+/** GET /api/overview?status=open|closed|*&days=90&sort=priority&force=1 — 我的 issue 按版本+状态分组 */
 async function handleOverview(res, query) {
   const statusScope = query.status || 'open';
   const sort = query.sort === 'priority' ? 'priority' : 'recent';
+  const daysKey = resolveOverviewDays(statusScope, query.days);
   const result = await withCache(
-    `overview:${statusScope}:${sort}`,
+    `overview:${statusScope}:${sort}:${daysKey}`,
     OVERVIEW_CACHE_TTL,
     query.force === '1',
     async () => {
-      const data = await redmineGetAllIssues({
+      const params = {
         assigned_to_id: 'me',
         status_id: statusScope,
         sort: sort === 'priority' ? 'priority:desc,updated_on:desc,id:desc' : 'updated_on:desc,id:desc',
-      });
+      };
+      if (daysKey !== 'all') {
+        params.updated_on = '>=' + new Date(Date.now() - daysKey * 86400000).toISOString().slice(0, 10);
+      }
+      const data = await redmineGetAllIssues(params);
       const closedStatuses = statusScope === '*' ? await getClosedStatusFlags(data.issues) : undefined;
       const result = groupByVersionAndStatus(data.issues, closedStatuses);
       result.scope = statusScope;
+      result.days = daysKey;
       result.totalCount = data.total_count;
       result.fetchedAt = new Date().toISOString();
       return result;
@@ -688,7 +729,7 @@ async function handleUser(res) {
 const handleWorkbench = createWorkbenchApi({
   redmineUrl: REDMINE_URL, gitlabUrl: GITLAB_URL, gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
   redmineGet, gitlabGet, gitlabGetPages, gitlabSome, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
-  sendJson: (res, status, data) => sendJson(res, status, data, false),
+  sendJson: (res, status, data) => sendJson(res, status, data),
 });
 
 const server = http.createServer(async (req, res) => {
@@ -705,11 +746,23 @@ const server = http.createServer(async (req, res) => {
       case '/index.html':
         serveStatic(res, path.join(__dirname, 'index.html'), 'text/html; charset=utf-8');
         break;
+      case '/board.css':
+        serveStatic(res, path.join(__dirname, 'board.css'), 'text/css; charset=utf-8');
+        break;
+      case '/board.js':
+        serveStatic(res, path.join(__dirname, 'board.js'), 'application/javascript; charset=utf-8');
+        break;
       case '/workbench.js':
         serveStatic(res, path.join(__dirname, 'workbench.js'), 'application/javascript; charset=utf-8');
         break;
       case '/workbench.css':
         serveStatic(res, path.join(__dirname, 'workbench.css'), 'text/css; charset=utf-8');
+        break;
+      case '/vendor/alpine-collapse.min.js':
+        serveStatic(res, path.join(__dirname, 'vendor', 'alpine-collapse.min.js'), 'application/javascript; charset=utf-8');
+        break;
+      case '/vendor/alpine.min.js':
+        serveStatic(res, path.join(__dirname, 'vendor', 'alpine.min.js'), 'application/javascript; charset=utf-8');
         break;
       case '/api/overview':
         await handleOverview(res, query);

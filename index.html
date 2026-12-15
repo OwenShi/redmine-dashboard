@@ -476,7 +476,7 @@
                       </template>
                       <template x-if="entry.priorityAction?.kind === 'discussion'">
                         <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
-                                :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
+                                :disabled="Boolean(wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)])">核对讨论</button>
                       </template>
                     </div>
                     <details class="wb-secondary" x-show="entry.actions.length + entry.waits.length > 1">
@@ -508,7 +508,7 @@
                           <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
                           <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
                           <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
-                                  :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
+                                  :disabled="Boolean(wb.discussionBusy[workbenchMrKey(mr)])">核对未解决讨论</button>
                         </div>
                         <div class="wb-loop-bar" x-show="mr.state === 'opened'">
                           <template x-if="!reviewLoopItem(mr)">
@@ -522,7 +522,7 @@
                                 <button class="wb-mini-btn" type="button" @click="toggleReviewLoopConfig(mr)"
                                         x-text="isReviewLoopConfigOpen(mr) ? '收起配置' : '配置'"></button>
                                 <button class="filter-chip active" type="button"
-                                        :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                        :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                         @click="toggleReviewLoop(mr)"
                                         x-text="wb.reviewLoop.busy[reviewLoopMrKey(mr)] ? '开启中…' : '开启托管'"></button>
                               </div>
@@ -537,15 +537,15 @@
                                 <span class="wb-muted mono" x-text="(reviewLoopItem(mr)?.runner || 'agy') + (reviewLoopItem(mr)?.model ? ' · ' + reviewLoopItem(mr)?.model : '')"></span>
                                 <div class="wb-loop-controls">
                                   <button class="filter-chip active" type="button"
-                                          :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                                           @click="runReviewLoopNow(mr)">立即检查</button>
                                   <button class="filter-chip" type="button"
-                                          :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                           @click="toggleReviewLoop(mr)"
                                           x-text="wb.reviewLoop.busy[reviewLoopMrKey(mr)] ? '处理中…' : (reviewLoopItem(mr)?.enabled ? '暂停' : '恢复')"></button>
                                   <button class="filter-chip" type="button"
                                           x-show="reviewLoopItem(mr)?.status !== 'running' && (reviewLoopItem(mr)?.round > 0 || String(reviewLoopItem(mr)?.status || '').startsWith('paused_') || reviewLoopItem(mr)?.status === 'ci_failed' || reviewLoopItem(mr)?.status === 'ai_review_failed')"
-                                          :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                           @click="resetReviewLoop(mr)">重置</button>
                                   <button class="wb-mini-btn" type="button" @click="toggleReviewLoopConfig(mr)"
                                           x-text="isReviewLoopConfigOpen(mr) ? '收起' : '切换模型'"></button>
@@ -589,14 +589,14 @@
                           <div class="wb-loop-picker" x-show="isReviewLoopConfigOpen(mr)" x-cloak>
                             <select class="wb-loop-select" aria-label="选择执行器"
                                     :value="reviewLoopRunnerChoice(mr)"
-                                    :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                                     @change="onReviewLoopRunnerSelect(mr, $event.target.value)">
                               <option value="agy">agy</option>
                               <option value="claude">claude</option>
                             </select>
                             <select class="wb-loop-select wb-loop-model-select" aria-label="选择模型"
                                     :value="reviewLoopModelChoice(mr)"
-                                    :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                                     @change="onReviewLoopModelSelect(mr, $event.target.value)">
                               <option value="">默认模型</option>
                               <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
@@ -630,15 +630,7 @@
                               <span class="wb-disc-author" x-text="discussion.isAiReview ? 'code-ai' : ('@' + (discussion.author || 'reviewer') + ' · 人类评审')"></span>
                               <span class="wb-disc-state" x-text="wbDiscussionLabel(discussion.state)"></span>
                             </span>
-                            <span class="wb-disc-body">
-                              <template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx">
-                                <span>
-                                  <strong x-show="seg.type === 'strong'" x-text="seg.text"></strong>
-                                  <code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code>
-                                  <span x-show="seg.type === 'text'" x-text="seg.text"></span>
-                                </span>
-                              </template>
-                            </span>
+                            <span class="wb-disc-body"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
                           </a>
                         </template>
                       </div>
@@ -1239,7 +1231,7 @@
                 </template>
                 <template x-if="entry.priorityAction?.kind === 'discussion'">
                   <button class="wb-focus-button" type="button" @click="loadWorkbenchDiscussions(entry.priorityAction.mr, true)"
-                          :disabled="wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)]">核对讨论</button>
+                          :disabled="Boolean(wb.discussionBusy[workbenchMrKey(entry.priorityAction.mr)])">核对讨论</button>
                 </template>
               </div>
             </div>
@@ -1261,7 +1253,7 @@
                     <button class="filter-chip" type="button" @click="onCiClick(mr)">查看 CI</button>
                     <a class="wb-link" x-show="mr.pipeline?.url" :href="mr.pipeline?.url" target="_blank" rel="noreferrer">打开流水线</a>
                     <button class="filter-chip" type="button" @click="loadWorkbenchDiscussions(mr, true)"
-                            :disabled="wb.discussionBusy[workbenchMrKey(mr)]">核对未解决讨论</button>
+                            :disabled="Boolean(wb.discussionBusy[workbenchMrKey(mr)])">核对未解决讨论</button>
                   </div>
                   <div class="wb-loop-bar" x-show="mr.state === 'opened'">
                     <template x-if="!reviewLoopItem(mr)">
@@ -1275,7 +1267,7 @@
                           <button class="wb-mini-btn" type="button" @click="toggleReviewLoopConfig(mr)"
                                   x-text="isReviewLoopConfigOpen(mr) ? '收起配置' : '配置'"></button>
                           <button class="filter-chip active" type="button"
-                                  :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                  :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                   @click="toggleReviewLoop(mr)"
                                   x-text="wb.reviewLoop.busy[reviewLoopMrKey(mr)] ? '开启中…' : '开启托管'"></button>
                         </div>
@@ -1290,15 +1282,15 @@
                           <span class="wb-muted mono" x-text="(reviewLoopItem(mr)?.runner || 'agy') + (reviewLoopItem(mr)?.model ? ' · ' + reviewLoopItem(mr)?.model : '')"></span>
                           <div class="wb-loop-controls">
                             <button class="filter-chip active" type="button"
-                                    :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                                     @click="runReviewLoopNow(mr)">立即检查</button>
                             <button class="filter-chip" type="button"
-                                    :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                     @click="toggleReviewLoop(mr)"
                                     x-text="wb.reviewLoop.busy[reviewLoopMrKey(mr)] ? '处理中…' : (reviewLoopItem(mr)?.enabled ? '暂停' : '恢复')"></button>
                             <button class="filter-chip" type="button"
                                     x-show="reviewLoopItem(mr)?.status !== 'running' && (reviewLoopItem(mr)?.round > 0 || String(reviewLoopItem(mr)?.status || '').startsWith('paused_') || reviewLoopItem(mr)?.status === 'ci_failed' || reviewLoopItem(mr)?.status === 'ai_review_failed')"
-                                    :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)]"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
                                     @click="resetReviewLoop(mr)">重置</button>
                             <button class="wb-mini-btn" type="button" @click="toggleReviewLoopConfig(mr)"
                                     x-text="isReviewLoopConfigOpen(mr) ? '收起' : '切换模型'"></button>
@@ -1328,14 +1320,14 @@
                     <div class="wb-loop-picker" x-show="isReviewLoopConfigOpen(mr)" x-cloak>
                       <select class="wb-loop-select" aria-label="选择执行器"
                               :value="reviewLoopRunnerChoice(mr)"
-                              :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                              :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                               @change="onReviewLoopRunnerSelect(mr, $event.target.value)">
                         <option value="agy">agy</option>
                         <option value="claude">claude</option>
                       </select>
                       <select class="wb-loop-select wb-loop-model-select" aria-label="选择模型"
                               :value="reviewLoopModelChoice(mr)"
-                              :disabled="wb.reviewLoop.busy[reviewLoopMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                              :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                               @change="onReviewLoopModelSelect(mr, $event.target.value)">
                         <option value="">默认模型</option>
                         <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
@@ -1364,15 +1356,7 @@
                         <span class="wb-disc-author" x-text="discussion.isAiReview ? 'code-ai' : ('@' + (discussion.author || 'reviewer') + ' · 人类评审')"></span>
                         <span class="wb-disc-state" x-text="wbDiscussionLabel(discussion.state)"></span>
                       </span>
-                      <span class="wb-disc-body">
-                        <template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'d-' + idx">
-                          <span>
-                            <strong x-show="seg.type === 'strong'" x-text="seg.text"></strong>
-                            <code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code>
-                            <span x-show="seg.type === 'text'" x-text="seg.text"></span>
-                          </span>
-                        </template>
-                      </span>
+                      <span class="wb-disc-body"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'d-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
                     </a>
                   </template>
                 </div>
@@ -1513,7 +1497,7 @@
     <span class="dot-sep" :title="mrStatus?.available && mrStatus.openCount != null ? '含开放 MR ' + mrStatus.openCount + ' 条（全量）' + (mrStatus.truncated ? '及近期历史 100 条' : '及近期历史 MR') : ''">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对是否拿到最新页面">b1215.6</span>
+    <span class="dot-sep" title="构建版本，用于核对是否拿到最新页面">b1215.7</span>
   </footer>
 </div>
 
@@ -1546,7 +1530,7 @@
                   :disabled="wb.reviewLoop.controlBusy"
                   @click="cancelRunnerJob()">中止任务</button>
           <button class="wb-mini-btn" type="button"
-                  :disabled="wb.reviewLoop.controlBusy || wb.reviewLoop.runner?.restartPending"
+                  :disabled="Boolean(wb.reviewLoop.controlBusy || wb.reviewLoop.runner?.restartPending)"
                   @click="restartRunnerProcess()"
                   x-text="wb.reviewLoop.runner?.restartPending ? '等待空闲重启…' : '重启'"></button>
         </div>
@@ -1632,18 +1616,18 @@
             </details>
             <div class="wb-loop-card-actions">
               <button class="filter-chip active" type="button"
-                      :disabled="wb.reviewLoop.busy[item.key] || item.status === 'running'"
+                      :disabled="Boolean(wb.reviewLoop.busy[item.key]) || item.status === 'running'"
                       @click="runReviewLoopKeyNow(item.key)">立即检查</button>
               <button class="filter-chip" type="button"
-                      :disabled="wb.reviewLoop.busy[item.key]"
+                      :disabled="Boolean(wb.reviewLoop.busy[item.key])"
                       @click="toggleReviewLoopItemEnabled(item)"
                       x-text="item.enabled ? '暂停托管' : '恢复托管'"></button>
               <button class="filter-chip" type="button"
                       x-show="item.status !== 'running' && (item.round > 0 || String(item.status || '').startsWith('paused_') || item.status === 'ci_failed' || item.status === 'ai_review_failed')"
-                      :disabled="wb.reviewLoop.busy[item.key]"
+                      :disabled="Boolean(wb.reviewLoop.busy[item.key])"
                       @click="resetReviewLoopKey(item.key)">重置</button>
               <button class="wb-text-btn danger" type="button" style="margin-left:auto"
-                      :disabled="wb.reviewLoop.busy[item.key] || item.status === 'running'"
+                      :disabled="Boolean(wb.reviewLoop.busy[item.key]) || item.status === 'running'"
                       @click="removeReviewLoopItem(item.key)">移除</button>
             </div>
           </article>

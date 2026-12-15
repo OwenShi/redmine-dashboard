@@ -449,7 +449,7 @@ button.wb-tag[aria-pressed="true"] { background: var(--tag-bg, var(--accent-soft
 .wb-discussion[data-author-kind="ai"] .wb-disc-author { color: var(--teal); }
 .wb-discussion[data-author-kind="human"] .wb-disc-author { color: #ffaaa4; }
 .wb-disc-state { color: var(--mute); font-size: 11px; }
-.wb-disc-body { color: var(--text); white-space: pre-wrap; }
+.wb-disc-body { color: var(--text); white-space: normal; }
 .wb-disc-body strong { font-weight: 650; color: #fff; }
 .wb-inline-code {
   padding: 1px 5px;
@@ -460,6 +460,7 @@ button.wb-tag[aria-pressed="true"] { background: var(--tag-bg, var(--accent-soft
   font-size: 11.5px;
   color: var(--accent-strong);
 }
+.wb-inline-code.is-bold { font-weight: 600; }
 .wb-discussion-summary { display: flex; flex-wrap: wrap; gap: 5px 10px; margin-top: 8px; }
 .wb-loop-status-btn { display: inline-flex; align-items: center; gap: 6px; }
 .wb-loop-warn-badge {

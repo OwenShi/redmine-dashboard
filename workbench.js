@@ -90,6 +90,18 @@ function wbRowSeverity(entry) {
   return '';
 }
 
+function parseDiscussionInline(text, bold, out) {
+  const tokens = text.split(/(`[^`\n]+`)/g);
+  for (const part of tokens) {
+    if (!part) continue;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      out.push({ type: bold ? 'strongCode' : 'code', text: part.slice(1, -1) });
+    } else {
+      out.push({ type: bold ? 'strong' : 'text', text: part });
+    }
+  }
+}
+
 function parseDiscussionSegments(raw) {
   const cleaned = String(raw || '')
     .replace(/\r\n/g, '\n')
@@ -98,18 +110,20 @@ function parseDiscussionSegments(raw) {
     .replace(/\n{2,}/g, '\n')
     .trim();
   if (!cleaned) return [];
-  const tokens = cleaned.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g);
+  const lines = cleaned.split('\n').filter((line) => line.trim() !== '');
   const out = [];
-  for (const part of tokens) {
-    if (!part) continue;
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      out.push({ type: 'strong', text: part.slice(2, -2) });
-    } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      out.push({ type: 'code', text: part.slice(1, -1) });
-    } else {
-      out.push({ type: 'text', text: part });
+  lines.forEach((line, lineIdx) => {
+    if (lineIdx > 0) out.push({ type: 'br', text: '' });
+    const parts = line.split(/(\*\*[^*\n]+\*\*)/g);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        parseDiscussionInline(part.slice(2, -2), true, out);
+      } else {
+        parseDiscussionInline(part, false, out);
+      }
     }
-  }
+  });
   return out;
 }
 const MR_ROLE_LABELS = { author: '创建', assignee: '指派', reviewer: '评审', contributor: '有提交' };
@@ -1059,9 +1073,16 @@ function workbench() {
     },
     isAssigneeCurrentUser(assignee) {
       if (!assignee || !this.user?.name) return false;
-      const a = String(assignee).trim();
-      const b = String(this.user.name).trim();
-      return a === b || a.includes(b) || b.includes(a);
+      const aTokens = String(assignee).trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const uTokens = String(this.user.name).trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (!aTokens.length || !uTokens.length) return false;
+      const aSet = new Set(aTokens);
+      const uSet = new Set(uTokens);
+      const [shorter, longer] = aSet.size <= uSet.size ? [aSet, uSet] : [uSet, aSet];
+      for (const tok of shorter) {
+        if (!longer.has(tok)) return false;
+      }
+      return true;
     },
     reviewLoopRunnerChoice(mr) {
       const key = this.reviewLoopMrKey(mr);

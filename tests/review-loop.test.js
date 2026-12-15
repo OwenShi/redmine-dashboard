@@ -700,10 +700,20 @@ test('工作台降噪：Draft 冲突/CI 降权、长期草稿识别与讨论 Mar
 
   const segs = parseDiscussionSegments('## 标题\n**🟡 逻辑问题：** 使用 `getSets` 处理 <script>alert(1)</script>');
   assert.deepEqual(segs, [
-    { type: 'text', text: '标题\n' },
+    { type: 'text', text: '标题' },
+    { type: 'br', text: '' },
     { type: 'strong', text: '🟡 逻辑问题：' },
     { type: 'text', text: ' 使用 ' },
     { type: 'code', text: 'getSets' },
     { type: 'text', text: ' 处理 <script>alert(1)</script>' },
+  ]);
+
+  const nestedSegs = parseDiscussionSegments('**🔵 [边界] `onCheckAllChange` 的 `previouslyCheckedRows` 缺少默认值**');
+  assert.deepEqual(nestedSegs, [
+    { type: 'strong', text: '🔵 [边界] ' },
+    { type: 'strongCode', text: 'onCheckAllChange' },
+    { type: 'strong', text: ' 的 ' },
+    { type: 'strongCode', text: 'previouslyCheckedRows' },
+    { type: 'strong', text: ' 缺少默认值' },
   ]);
 });

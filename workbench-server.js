@@ -84,15 +84,30 @@ async function listWorktrees(repositories) {
   return { worktrees: [...worktrees.values()], errors, configured: repositories.length > 0 };
 }
 
-function unresolvedDiscussions(discussions, currentUser) {
+const AI_REVIEW_HEADER_RE = /^\*\*[🔴🟠🟡🟢🔵]\s*\[(?:安全|逻辑|边界|规范)\]/u;
+
+function isCodeAiDiscussion(note, aiUser = 'code-ai') {
+  if (!note || note.system) return false;
+  const username = (note.author?.username || '').trim();
+  if (!aiUser || username !== aiUser) return false;
+  return AI_REVIEW_HEADER_RE.test(String(note.body || '').trimStart());
+}
+
+function unresolvedDiscussions(discussions, currentUser, aiUser = (process.env.REVIEW_LOOP_AI_USER || 'code-ai').trim() || 'code-ai') {
   return discussions.flatMap((discussion) => {
     const notes = (discussion.notes || []).filter((note) => !note.system);
     const first = notes.find((note) => note.resolvable && note.resolved === false);
     if (!first) return [];
     const authored = currentUser && first.author?.id === currentUser;
     const replied = currentUser && notes.some((note) => note.id !== first.id && note.author?.id === currentUser);
+    const last = notes[notes.length - 1];
     return [{
       id: first.id,
+      discussionId: discussion.id || '',
+      author: first.author?.username || '',
+      isAiReview: isCodeAiDiscussion(first, aiUser),
+      lastReplyAuthor: last?.id !== first.id ? (last?.author?.username || '') : '',
+      lastReplyIsCurrentUser: Boolean(currentUser && last && last.id !== first.id && last.author?.id === currentUser),
       excerpt: String(first.body || '').trim().slice(0, 240),
       state: authored ? 'self' : replied ? 'replied' : currentUser ? 'unanswered' : 'open',
     }];
@@ -257,7 +272,14 @@ function createWorkbenchApi(deps) {
           const endpoint = '/projects/' + project + '/merge_requests/' + id + '/discussions';
           const data = await withCache('wb:discussion:' + project + '!' + id, LIVE_TTL, force, async () => {
             const [discussions, user] = await Promise.all([gitlabGetPages(endpoint), currentGitLabUser().catch(() => null)]);
-            return { discussions: unresolvedDiscussions(discussions, user?.id), lastComment: recentComment(discussions, user?.id) };
+            const resolved = unresolvedDiscussions(discussions, user?.id);
+            const aiCount = resolved.filter((item) => item.isAiReview).length;
+            return {
+              discussions: resolved,
+              aiCount,
+              humanCount: resolved.length - aiCount,
+              lastComment: recentComment(discussions, user?.id),
+            };
           });
           return sendJson(res, 200, data);
         }
@@ -275,4 +297,10 @@ function createWorkbenchApi(deps) {
   };
 }
 
-module.exports = { createWorkbenchApi, parseWorktrees, unresolvedDiscussions };
+module.exports = {
+  createWorkbenchApi,
+  parseWorktrees,
+  unresolvedDiscussions,
+  isCodeAiDiscussion,
+  workbenchAccess,
+};

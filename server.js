@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createWorkbenchApi } = require('./workbench-server');
+const { createReviewLoopApi } = require('./review-loop-server');
 
 // ────────────────────────────────────────────────────────────
 // 配置（环境变量优先）
@@ -731,6 +732,12 @@ const handleWorkbench = createWorkbenchApi({
   redmineGet, gitlabGet, gitlabGetPages, gitlabSome, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
   sendJson: (res, status, data) => sendJson(res, status, data),
 });
+const reviewLoop = createReviewLoopApi({
+  gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
+  gitlabGet,
+  gitlabGetPages,
+  sendJson: (res, status, data) => sendJson(res, status, data),
+});
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
@@ -739,6 +746,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname.startsWith('/api/workbench/')) {
       await handleWorkbench(req, res, url);
+      return;
+    }
+    if (url.pathname.startsWith('/api/review-loop/')) {
+      await reviewLoop.handleRequest(req, res, url);
       return;
     }
     switch (url.pathname) {
@@ -795,11 +806,13 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  reviewLoop.startPolling();
   console.log(`\n  Redmine 个人看板已启动`);
   console.log(`  ────────────────────────────`);
   console.log(`  本地:   http://localhost:${PORT}`);
   console.log(`  内网:   http://${HOST}:${PORT}`);
   console.log(`  Redmine: ${REDMINE_URL}`);
   console.log(`  GitLab:  ${GITLAB_URL || '未配置'} (token ${GITLAB_TOKEN ? '已配置' : '未配置，MR 状态不可用'})`);
+  console.log(`  Loop:    默认执行器 ${process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy'} (token ${process.env.REVIEW_LOOP_TOKEN ? '已配置' : '未配置，仅本机可写'})`);
   console.log(`  ────────────────────────────\n`);
 });

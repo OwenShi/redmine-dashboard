@@ -1,0 +1,818 @@
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { isCodeAiDiscussion, workbenchAccess } = require('./workbench-server');
+
+const ACTIVE_CI = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
+const FAILED_CI = new Set(['failed', 'canceled']);
+const DRAFT_RE = /^\s*(draft:|wip:|\[draft\]|\(draft\))/i;
+const VALID_RUNNERS = new Set(['agy', 'claude']);
+const MAX_BODY_BYTES = 256 * 1024;
+const RUNNER_ONLINE_MS = 90_000;
+
+function mrKey(projectId, iid) {
+  return String(projectId) + '!' + String(iid);
+}
+
+function normalizeRunner(value, fallback = 'agy') {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return VALID_RUNNERS.has(name) ? name : fallback;
+}
+
+function normalizeMaxRounds(value, fallback = 3) {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > 10) return fallback;
+  return num;
+}
+
+function timingSafeEqualStr(expected, actual) {
+  if (typeof expected !== 'string' || typeof actual !== 'string' || !expected || !actual) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        const err = new Error('请求体过大');
+        err.statusCode = 413;
+        req.destroy(err);
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('JSON 请求体必须为对象');
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error('JSON 格式无效');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function isDraftMr(mr) {
+  return Boolean(mr?.draft || mr?.work_in_progress || DRAFT_RE.test(String(mr?.title || '')));
+}
+
+function hasJobArtifacts(job) {
+  if (!job) return false;
+  if (job.artifacts_file && typeof job.artifacts_file === 'object') return true;
+  return Array.isArray(job.artifacts) && job.artifacts.length > 0;
+}
+
+function summarizeJobs(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const latestByName = new Map();
+  for (const job of list) {
+    if (!job?.name) continue;
+    const prev = latestByName.get(job.name);
+    if (!prev || Number(job.id) > Number(prev.id)) {
+      latestByName.set(job.name, job);
+    }
+  }
+  return {
+    checkHtml: latestByName.get('check-html') || null,
+    buildHtml: latestByName.get('build-html') || null,
+    webAiReview: latestByName.get('web-ai-review') || null,
+  };
+}
+
+function analyzeDiscussions(discussions, currentUserId, aiUser) {
+  const unresolved = [];
+  for (const discussion of Array.isArray(discussions) ? discussions : []) {
+    const notes = (discussion.notes || []).filter((note) => !note.system);
+    const first = notes.find((note) => note.resolvable && note.resolved === false);
+    if (!first) continue;
+    const isAi = isCodeAiDiscussion(first, aiUser);
+    const last = notes[notes.length - 1];
+    const lastIsCurrentUser = Boolean(currentUserId && last && last.id !== first.id && last.author?.id === currentUserId);
+    unresolved.push({
+      id: first.id,
+      discussionId: discussion.id || '',
+      author: first.author?.username || '',
+      isAiReview: isAi,
+      lastReplyIsCurrentUser: lastIsCurrentUser,
+      excerpt: String(first.body || '').trim().slice(0, 200),
+    });
+  }
+  const humanItems = unresolved.filter((item) => !item.isAiReview);
+  const aiItems = unresolved.filter((item) => item.isAiReview);
+  const actionableAiItems = aiItems.filter((item) => !item.lastReplyIsCurrentUser);
+  return {
+    totalCount: unresolved.length,
+    humanItems,
+    aiItems,
+    actionableAiItems,
+  };
+}
+
+function createReviewLoopApi(deps = {}) {
+  const {
+    gitlabAvailable = false,
+    gitlabGet,
+    gitlabGetPages,
+    sendJson,
+    allowedHosts: injectedAllowedHosts,
+    stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
+    token = (process.env.REVIEW_LOOP_TOKEN || '').trim(),
+    defaultRunner: configuredDefaultRunner = process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy',
+    aiUser = (process.env.REVIEW_LOOP_AI_USER || 'code-ai').trim() || 'code-ai',
+    pollMs = Math.max(15_000, parseInt(process.env.REVIEW_LOOP_POLL_MS || '120000', 10) || 120_000),
+    jobTimeoutMs = Math.max(60_000, parseInt(process.env.REVIEW_LOOP_JOB_TIMEOUT_MS || String(35 * 60_000), 10) || 35 * 60_000),
+    now = () => Date.now(),
+  } = deps;
+
+  const allowedHosts = injectedAllowedHosts instanceof Set
+    ? injectedAllowedHosts
+    : new Set((process.env.WORKBENCH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
+  const defaultRunner = normalizeRunner(configuredDefaultRunner, 'agy');
+
+  let state = loadState();
+  let pollTimer = null;
+  let polling = false;
+
+  function defaultRunnerControl() {
+    return {
+      paused: false,
+      restartRequestedAt: '',
+      cancelJobId: '',
+    };
+  }
+
+  function loadState() {
+    try {
+      const text = fs.readFileSync(stateFile, 'utf8');
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        const rawControl = parsed.runnerControl && typeof parsed.runnerControl === 'object' ? parsed.runnerControl : {};
+        return {
+          items: parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
+          runner: parsed.runner && typeof parsed.runner === 'object' ? parsed.runner : null,
+          runnerControl: {
+            paused: Boolean(rawControl.paused),
+            restartRequestedAt: typeof rawControl.restartRequestedAt === 'string' ? rawControl.restartRequestedAt : '',
+            cancelJobId: typeof rawControl.cancelJobId === 'string' ? rawControl.cancelJobId : '',
+          },
+        };
+      }
+    } catch {
+      // 首次运行或文件不存在
+    }
+    return { items: {}, runner: null, runnerControl: defaultRunnerControl() };
+  }
+
+  function saveState() {
+    const dir = path.dirname(stateFile);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = stateFile + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+    fs.renameSync(tmp, stateFile);
+  }
+
+  function publicRunnerState() {
+    const control = state.runnerControl || defaultRunnerControl();
+    if (!state.runner) {
+      return {
+        online: false,
+        name: '',
+        host: '',
+        pid: null,
+        startedAt: null,
+        capabilities: [],
+        worktrees: [],
+        busyJobId: '',
+        lastSeenAt: null,
+        paused: Boolean(control.paused),
+        restartPending: Boolean(control.restartRequestedAt),
+        cancelJobId: control.cancelJobId || '',
+      };
+    }
+    const lastSeenMs = Date.parse(state.runner.lastSeenAt || '') || 0;
+    return {
+      ...state.runner,
+      online: Boolean(lastSeenMs && now() - lastSeenMs <= RUNNER_ONLINE_MS),
+      paused: Boolean(control.paused),
+      restartPending: Boolean(control.restartRequestedAt),
+      cancelJobId: control.cancelJobId || '',
+    };
+  }
+
+  function sanitizeItem(item) {
+    if (!item) return null;
+    return { ...item };
+  }
+
+  function buildPublicState(access) {
+    const items = {};
+    for (const [key, item] of Object.entries(state.items)) {
+      items[key] = sanitizeItem(item);
+    }
+    return {
+      tokenConfigured: Boolean(token),
+      writeAllowed: Boolean(token || access === 'local'),
+      defaultRunner,
+      aiUser,
+      runner: publicRunnerState(),
+      items,
+    };
+  }
+
+  function checkWriteAuth(req, access) {
+    const provided = String(req.headers['x-review-loop-token'] || '').trim();
+    if (token) {
+      return timingSafeEqualStr(token, provided);
+    }
+    return access === 'local';
+  }
+
+  function checkRunnerAuth(req, access) {
+    const provided = String(req.headers['x-review-loop-token'] || '').trim();
+    if (token) {
+      return timingSafeEqualStr(token, provided);
+    }
+    return access === 'local';
+  }
+
+  async function currentGitLabUserId() {
+    try {
+      const user = await gitlabGet('/user');
+      return user?.id || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyTimedOutRunningJob(entry) {
+    if (entry.status !== 'running' || !entry.startedAt) return false;
+    const startedMs = Date.parse(entry.startedAt) || 0;
+    if (!startedMs || now() - startedMs <= jobTimeoutMs) return false;
+    entry.status = 'paused_timeout';
+    entry.lastReason = 'Mac Runner 执行超时未回报，已自动暂停';
+    entry.activeJobId = '';
+    entry.pendingJob = null;
+    entry.updatedAt = new Date(now()).toISOString();
+    return true;
+  }
+
+  async function evaluateManagedMr(entry, { forceDispatch = false } = {}) {
+    if (!entry) return null;
+    if (applyTimedOutRunningJob(entry)) {
+      saveState();
+      return entry;
+    }
+    if (entry.status === 'running' && !forceDispatch) {
+      return entry;
+    }
+    if (!entry.enabled && !forceDispatch) {
+      return entry;
+    }
+    if (!gitlabAvailable || typeof gitlabGet !== 'function') {
+      entry.lastError = 'GitLab 未配置';
+      entry.updatedAt = new Date(now()).toISOString();
+      saveState();
+      return entry;
+    }
+
+    const stamp = new Date(now()).toISOString();
+    entry.lastCheckedAt = stamp;
+    entry.lastError = '';
+
+    const projectEnc = encodeURIComponent(entry.projectId);
+    const mr = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}`);
+    entry.title = mr.title || entry.title;
+    entry.webUrl = mr.web_url || entry.webUrl;
+    entry.sourceBranch = mr.source_branch || entry.sourceBranch;
+    entry.targetBranch = mr.target_branch || entry.targetBranch;
+    const headSha = mr.diff_refs?.head_sha || mr.sha || '';
+    entry.headSha = headSha;
+    entry.draft = isDraftMr(mr);
+
+    if (mr.state !== 'opened') {
+      entry.status = 'closed';
+      entry.enabled = false;
+      entry.pendingJob = null;
+      entry.lastReason = `MR 已处于 ${mr.state} 状态，已停止托管`;
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    const pipelines = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}/pipelines`, {
+      per_page: 10,
+      sort: 'desc',
+    });
+    const matchedPipeline = (Array.isArray(pipelines) ? pipelines : []).find((p) => !headSha || p.sha === headSha) || null;
+    entry.pipelineId = matchedPipeline?.id || null;
+    entry.pipelineStatus = matchedPipeline?.status || '';
+
+    if (!matchedPipeline) {
+      entry.status = 'waiting_pipeline';
+      entry.pendingJob = null;
+      entry.lastReason = '等待当前 HEAD 创建流水线';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    const jobs = await gitlabGetPages(`/projects/${projectEnc}/pipelines/${matchedPipeline.id}/jobs`);
+    const { checkHtml, buildHtml, webAiReview } = summarizeJobs(jobs);
+    const trackedJobs = [checkHtml, buildHtml, webAiReview].filter(Boolean);
+
+    const failedJob = trackedJobs.find((j) => FAILED_CI.has(j.status));
+    if (failedJob) {
+      entry.status = 'ci_failed';
+      entry.pendingJob = null;
+      entry.lastReason = `CI 任务 ${failedJob.name} ${failedJob.status}`;
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (ACTIVE_CI.has(matchedPipeline.status) || trackedJobs.some((j) => ACTIVE_CI.has(j.status))) {
+      entry.status = 'waiting_ci';
+      entry.pendingJob = null;
+      entry.lastReason = webAiReview && ACTIVE_CI.has(webAiReview.status)
+        ? 'web-ai-review 审查中'
+        : '前置 CI（check-html / build-html）运行中';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (entry.draft && webAiReview?.status === 'success' && !hasJobArtifacts(webAiReview)) {
+      entry.status = 'paused_draft';
+      entry.pendingJob = null;
+      entry.lastReason = 'MR 为 Draft 且 web-ai-review 已被 draft-gate 跳过，请去掉 Draft 后继续';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    const [discussions, userId] = await Promise.all([
+      gitlabGetPages(`/projects/${projectEnc}/merge_requests/${entry.iid}/discussions`),
+      currentGitLabUserId(),
+    ]);
+    const stats = analyzeDiscussions(discussions, userId, aiUser);
+    entry.aiCount = stats.aiItems.length;
+    entry.humanCount = stats.humanItems.length;
+    entry.actionableAiCount = stats.actionableAiItems.length;
+
+    if (stats.totalCount === 0 && mr.blocking_discussions_resolved !== false) {
+      entry.status = 'converged';
+      entry.pendingJob = null;
+      entry.lastReason = '未解决讨论已清零，AI Review 已收敛';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (stats.humanItems.length > 0) {
+      entry.status = 'paused_human';
+      entry.pendingJob = null;
+      const sample = stats.humanItems[0];
+      entry.lastReason = `存在 ${stats.humanItems.length} 条非 ${aiUser} 讨论（@${sample.author || 'unknown'}），需人工处理`;
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (stats.actionableAiItems.length === 0) {
+      entry.status = 'waiting_review';
+      entry.pendingJob = null;
+      entry.lastReason = stats.aiItems.length > 0
+        ? `剩余 ${stats.aiItems.length} 条 ${aiUser} 讨论已回复，等待下轮复核或人工确认`
+        : 'MR 存在未解决阻塞状态，等待 GitLab 同步';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (!forceDispatch && entry.round >= entry.maxRounds) {
+      entry.status = 'paused_max_rounds';
+      entry.pendingJob = null;
+      entry.lastReason = `已达到最大自动轮数上限（${entry.round}/${entry.maxRounds}），暂停交由人工确认`;
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (!forceDispatch && entry.lastDispatchedSha && entry.lastDispatchedSha === headSha) {
+      if (!['paused_rebutted', 'paused_agent', 'paused_timeout'].includes(entry.status)) {
+        entry.status = 'waiting_review';
+        entry.lastReason = `当前提交 ${headSha.slice(0, 7)} 已处理过，等待新提交或手动触发`;
+      }
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    const jobId = 'job-' + crypto.randomUUID().slice(0, 12);
+    entry.status = 'queued';
+    entry.pendingJob = {
+      jobId,
+      mrKey: entry.key,
+      projectId: entry.projectId,
+      projectPath: entry.projectPath,
+      iid: entry.iid,
+      title: entry.title,
+      webUrl: entry.webUrl,
+      sourceBranch: entry.sourceBranch,
+      targetBranch: entry.targetBranch,
+      headSha,
+      runner: normalizeRunner(entry.runner, defaultRunner),
+      model: entry.model || '',
+      round: entry.round + 1,
+      maxRounds: entry.maxRounds,
+      aiCount: stats.actionableAiItems.length,
+      createdAt: stamp,
+    };
+    entry.lastReason = `发现 ${stats.actionableAiItems.length} 条 ${aiUser} 评论，已入队等待 Runner（${entry.pendingJob.runner}）`;
+    entry.updatedAt = stamp;
+    saveState();
+    return entry;
+  }
+
+  async function pollEnabledItems() {
+    if (polling || !gitlabAvailable) return;
+    const candidates = Object.values(state.items).filter((item) => item.enabled || item.status === 'running');
+    if (!candidates.length) return;
+    polling = true;
+    try {
+      for (const entry of candidates) {
+        try {
+          await evaluateManagedMr(entry);
+        } catch (err) {
+          entry.lastError = err.message;
+          entry.updatedAt = new Date(now()).toISOString();
+          saveState();
+        }
+      }
+    } finally {
+      polling = false;
+    }
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(() => {
+      pollEnabledItems().catch(() => {});
+    }, pollMs);
+    if (typeof pollTimer.unref === 'function') pollTimer.unref();
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  async function handleRequest(req, res, url) {
+    const access = workbenchAccess(req, allowedHosts);
+    if (!access) {
+      return sendJson(res, 403, { error: '此地址未启用工作台' });
+    }
+
+    const pathname = url.pathname;
+    if (req.method === 'GET' && pathname === '/api/review-loop/state') {
+      return sendJson(res, 200, buildPublicState(access));
+    }
+
+    if (pathname.startsWith('/api/review-loop/runner/')) {
+      if (!checkRunnerAuth(req, access)) {
+        return sendJson(res, 401, { error: 'Review Loop Token 无效或缺失' });
+      }
+    } else if (!checkWriteAuth(req, access)) {
+      return sendJson(res, 401, {
+        error: token ? 'Review Loop Token 无效或缺失' : '内网写入需要服务端配置 REVIEW_LOOP_TOKEN',
+      });
+    }
+
+    let body = {};
+    if (req.method === 'POST') {
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/watch') {
+      const projectId = Number(body.projectId);
+      const iid = Number(body.iid);
+      if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(iid) || iid <= 0) {
+        return sendJson(res, 400, { error: '需要有效的 projectId 和 iid' });
+      }
+      const key = mrKey(projectId, iid);
+      const prev = state.items[key];
+      const stamp = new Date(now()).toISOString();
+      const entry = prev || {
+        key,
+        projectId,
+        projectPath: '',
+        iid,
+        title: '',
+        webUrl: '',
+        sourceBranch: '',
+        targetBranch: '',
+        headSha: '',
+        draft: false,
+        enabled: true,
+        runner: defaultRunner,
+        model: '',
+        round: 0,
+        maxRounds: 3,
+        status: 'watching',
+        lastDispatchedSha: '',
+        activeJobId: '',
+        pendingJob: null,
+        startedAt: null,
+        lastCheckedAt: null,
+        lastReason: '',
+        lastError: '',
+        logTail: '',
+        aiCount: 0,
+        humanCount: 0,
+        actionableAiCount: 0,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      if (typeof body.projectPath === 'string' && body.projectPath.trim()) entry.projectPath = body.projectPath.trim();
+      if (typeof body.title === 'string' && body.title.trim()) entry.title = body.title.trim();
+      if (typeof body.webUrl === 'string' && body.webUrl.trim()) entry.webUrl = body.webUrl.trim();
+      if (typeof body.sourceBranch === 'string' && body.sourceBranch.trim()) entry.sourceBranch = body.sourceBranch.trim();
+      if (typeof body.targetBranch === 'string' && body.targetBranch.trim()) entry.targetBranch = body.targetBranch.trim();
+      if (body.runner !== undefined) entry.runner = normalizeRunner(body.runner, entry.runner || defaultRunner);
+      if (typeof body.model === 'string') entry.model = body.model.trim();
+      if (body.maxRounds !== undefined) entry.maxRounds = normalizeMaxRounds(body.maxRounds, entry.maxRounds);
+      if (typeof body.enabled === 'boolean') {
+        entry.enabled = body.enabled;
+        if (!entry.enabled) {
+          entry.pendingJob = null;
+          if (entry.status !== 'running') {
+            entry.status = 'disabled';
+            entry.lastReason = '已手动暂停托管';
+          }
+        } else if (entry.status === 'disabled') {
+          entry.status = 'watching';
+          entry.lastReason = '已启用托管，正在检查状态';
+        }
+      }
+      entry.updatedAt = stamp;
+      state.items[key] = entry;
+      saveState();
+
+      if (entry.enabled && entry.status !== 'running' && body.skipEvaluate !== true) {
+        try {
+          await evaluateManagedMr(entry);
+        } catch (err) {
+          entry.lastError = err.message;
+          saveState();
+        }
+      }
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/run-now') {
+      const key = String(body.key || '').trim();
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (entry.status === 'running') {
+        return sendJson(res, 409, { error: '该 MR 正在由 Runner 执行中' });
+      }
+      entry.enabled = true;
+      try {
+        await evaluateManagedMr(entry, { forceDispatch: true });
+      } catch (err) {
+        entry.lastError = err.message;
+        saveState();
+        return sendJson(res, 502, { error: err.message, item: sanitizeItem(entry) });
+      }
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/reset') {
+      const key = String(body.key || '').trim();
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (entry.status === 'running') {
+        return sendJson(res, 409, { error: '该 MR 正在运行中，请等待当前轮结束' });
+      }
+      entry.enabled = true;
+      entry.round = 0;
+      entry.lastDispatchedSha = '';
+      entry.activeJobId = '';
+      entry.pendingJob = null;
+      entry.lastError = '';
+      entry.status = 'watching';
+      entry.lastReason = '已重置轮次并恢复托管';
+      entry.updatedAt = new Date(now()).toISOString();
+      saveState();
+      if (body.skipEvaluate !== true) {
+        try {
+          await evaluateManagedMr(entry);
+        } catch (err) {
+          entry.lastError = err.message;
+          saveState();
+        }
+      }
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/review-loop/watch') {
+      const key = String(url.searchParams.get('key') || '').trim();
+      if (!key || !state.items[key]) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      delete state.items[key];
+      saveState();
+      return sendJson(res, 200, { ok: true, state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/pause') {
+      state.runnerControl.paused = Boolean(body.paused);
+      saveState();
+      return sendJson(res, 200, { ok: true, paused: state.runnerControl.paused, state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/cancel') {
+      const targetJobId = String(body.jobId || state.runner?.busyJobId || '').trim();
+      if (!targetJobId) {
+        return sendJson(res, 409, { error: '当前没有正在执行的 Runner 任务' });
+      }
+      const runningEntry = Object.values(state.items).find((item) => item.activeJobId === targetJobId);
+      if (!runningEntry) {
+        return sendJson(res, 409, { error: '未找到对应的运行中任务' });
+      }
+      state.runnerControl.cancelJobId = targetJobId;
+      runningEntry.lastReason = '已下发中止指令，等待 Runner 停止当前任务…';
+      runningEntry.updatedAt = new Date(now()).toISOString();
+      saveState();
+      return sendJson(res, 200, { ok: true, cancelJobId: targetJobId, state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/restart') {
+      if (!publicRunnerState().online) {
+        return sendJson(res, 409, { error: 'Runner 当前离线，请在 Mac 本机通过 bash runner-service.sh start 启动' });
+      }
+      state.runnerControl.restartRequestedAt = new Date(now()).toISOString();
+      saveState();
+      return sendJson(res, 200, { ok: true, state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/heartbeat') {
+      const stamp = new Date(now()).toISOString();
+      const pidNum = Number(body.pid);
+      const busyJobId = typeof body.busyJobId === 'string' ? body.busyJobId : '';
+      state.runner = {
+        name: String(body.name || 'mac-runner').slice(0, 80),
+        host: String(body.host || '').slice(0, 120),
+        pid: Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null,
+        startedAt: typeof body.startedAt === 'string' ? body.startedAt : (state.runner?.startedAt || null),
+        capabilities: Array.isArray(body.capabilities) ? body.capabilities.filter((c) => VALID_RUNNERS.has(c)) : [],
+        worktrees: Array.isArray(body.worktrees) ? body.worktrees.slice(0, 100) : (state.runner?.worktrees || []),
+        busyJobId,
+        lastSeenAt: stamp,
+      };
+      let restartId = '';
+      if (state.runnerControl.restartRequestedAt && !busyJobId) {
+        restartId = state.runnerControl.restartRequestedAt;
+        state.runnerControl.restartRequestedAt = '';
+      }
+      saveState();
+      return sendJson(res, 200, {
+        ok: true,
+        serverTime: stamp,
+        control: {
+          paused: Boolean(state.runnerControl.paused),
+          cancelJobId: state.runnerControl.cancelJobId || '',
+          restartId,
+        },
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/claim') {
+      if (state.runnerControl.paused || state.runnerControl.restartRequestedAt) {
+        return sendJson(res, 200, { job: null, paused: Boolean(state.runnerControl.paused) });
+      }
+      const candidates = Object.values(state.items)
+        .filter((item) => item.enabled && item.status === 'queued' && item.pendingJob)
+        .sort((a, b) => Date.parse(a.pendingJob.createdAt || 0) - Date.parse(b.pendingJob.createdAt || 0));
+      const target = candidates[0] || null;
+      if (!target) return sendJson(res, 200, { job: null });
+
+      const job = target.pendingJob;
+      const stamp = new Date(now()).toISOString();
+      target.status = 'running';
+      target.activeJobId = job.jobId;
+      target.pendingJob = null;
+      target.lastDispatchedSha = job.headSha;
+      target.startedAt = stamp;
+      target.logTail = '';
+      target.lastError = '';
+      target.lastReason = `Runner（${job.runner}）正在执行第 ${job.round}/${target.maxRounds} 轮`;
+      target.updatedAt = stamp;
+      saveState();
+      return sendJson(res, 200, { job });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/report') {
+      const jobId = String(body.jobId || '').trim();
+      if (!jobId) return sendJson(res, 400, { error: '缺少 jobId' });
+      const entry = Object.values(state.items).find((item) => item.activeJobId === jobId);
+      if (!entry) return sendJson(res, 404, { error: '未找到对应的运行任务' });
+
+      const stamp = new Date(now()).toISOString();
+      if (typeof body.logTail === 'string') {
+        entry.logTail = body.logTail.slice(-8000);
+      }
+      if (body.phase === 'progress') {
+        entry.updatedAt = stamp;
+        saveState();
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+      }
+
+      const resultStatus = String(body.status || 'paused');
+      const reason = String(body.reason || '').trim();
+      if (state.runnerControl.cancelJobId === jobId) {
+        state.runnerControl.cancelJobId = '';
+      }
+      if (state.runner && state.runner.busyJobId === jobId) {
+        state.runner.busyJobId = '';
+      }
+      entry.activeJobId = '';
+      entry.startedAt = null;
+      entry.updatedAt = stamp;
+
+      if (resultStatus === 'pushed') {
+        entry.round += 1;
+        entry.status = 'watching';
+        if (typeof body.newHeadSha === 'string' && body.newHeadSha.trim()) {
+          entry.headSha = body.newHeadSha.trim();
+        }
+        // 故意保留 lastDispatchedSha 为本次处理的旧 headSha，这样新提交的 web-ai-review 完成后会自动进入下一轮。
+        entry.lastReason = reason || `第 ${entry.round}/${entry.maxRounds} 轮已推送并回复，等待下轮 CI 复核`;
+      } else if (resultStatus === 'converged') {
+        entry.status = 'converged';
+        entry.lastReason = reason || '未解决讨论已清零，AI Review 已收敛';
+      } else if (resultStatus === 'rebutted') {
+        entry.status = 'paused_rebutted';
+        entry.lastReason = reason || '本轮纯反驳已回复并回读，已暂停等待人工处理';
+      } else if (body.draftSkipped) {
+        entry.status = 'paused_draft';
+        entry.lastReason = reason || 'MR 为 Draft 且已被 draft-gate 跳过，请去掉 Draft 后继续';
+      } else if (body.humanBlocked) {
+        entry.status = 'paused_human';
+        entry.lastReason = reason || '存在人类评论，已暂停等待人工处理';
+      } else {
+        entry.status = 'paused_agent';
+        entry.lastReason = reason || 'Runner 执行暂停，请查看日志确认';
+      }
+
+      saveState();
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+    }
+
+    return sendJson(res, 404, { error: 'Review Loop 接口不存在' });
+  }
+
+  return {
+    handleRequest,
+    evaluateManagedMr,
+    pollEnabledItems,
+    startPolling,
+    stopPolling,
+    getStateSnapshot: () => JSON.parse(JSON.stringify(state)),
+  };
+}
+
+module.exports = {
+  createReviewLoopApi,
+  analyzeDiscussions,
+  summarizeJobs,
+  isDraftMr,
+  hasJobArtifacts,
+  normalizeRunner,
+};

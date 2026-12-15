@@ -145,6 +145,29 @@ nssm start redmine-board
 
 > 注意：服务器可从公网访问时，务必添加访问控制（防火墙白名单、SSH 隧道或 Nginx + Basic Auth），否则工单数据将对所有能访问该端口的用户可见。
 
+### AI Review 自动收敛托管（177 看板 + Mac Runner）
+
+支持由内网服务端（如 177）0-Token 巡检 `web-ai-review` 与讨论状态，Mac 本机通过 `review-loop-runner.js` 主动出站领取任务并调用 `agy`（默认）或 `claude` 单轮收敛：
+
+1. **服务端（177）** 启动时设置：
+   ```bash
+   WORKBENCH_HOSTS=172.16.3.177:7788 \
+   REVIEW_LOOP_TOKEN=<自定义随机密钥> \
+   REVIEW_LOOP_DEFAULT_RUNNER=agy \
+   node start.js
+   ```
+2. **Mac 本机 Runner** 在同目录创建 `.runner.env`（已加入 `.gitignore`）：
+   ```env
+   DASHBOARD_URL=http://172.16.3.177:7788
+   REVIEW_LOOP_TOKEN=<与服务端一致>
+   RUNNER_REPOS=/Users/shiwj/Documents/workspace/Scutech/dbackup2
+   ```
+   然后运行 `node review-loop-runner.js`；或使用 macOS `LaunchAgent` 注册开机自启与崩溃保活：
+   ```bash
+   bash runner-service.sh install   # 安装并立即启动（支持 start/stop/restart/status/logs/uninstall）
+   ```
+3. **浏览器看板**：点击工作台顶部「自动收敛」按钮打开 Runner 控制台，填入同一 `REVIEW_LOOP_TOKEN` 后，即可查看本机 Runner 的 PID / 运行时长 / 已检出分支、在看板内直接「暂停接单 / 恢复 / 中止当前任务 / 重启 Runner」，并在任意开放 MR 上开启托管及随时切换 `agy` / `claude`。
+
 ## 实现原理（进阶）
 
 ### issue 与 MR 的关联规则

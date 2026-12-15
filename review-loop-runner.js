@@ -118,6 +118,81 @@ function buildChildEnv(cliBins, baseEnv = process.env, homeDir = os.homedir()) {
   return { ...baseEnv, PATH: merged.join(path.delimiter) };
 }
 
+function parseAgyModelsOutput(rawText) {
+  const clean = String(rawText || '')
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r/g, '\n');
+  const seen = new Set();
+  const models = [];
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^([a-z0-9][a-z0-9._:-]+)\s{2,}(.+)$/i);
+    if (!match) continue;
+    const id = match[1].trim();
+    const label = match[2].trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, label: label || id });
+  }
+  return models;
+}
+
+function detectClaudeModels(homeDir = os.homedir(), env = process.env) {
+  const seen = new Set();
+  const models = [];
+  const add = (id, label = '') => {
+    const cleanId = typeof id === 'string' ? id.trim() : '';
+    if (!cleanId || /your-demo-model/i.test(cleanId) || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    models.push({ id: cleanId, label: label ? `${label} (${cleanId})` : cleanId });
+  };
+
+  try {
+    const settingsPath = path.join(homeDir, '.claude', 'settings.json');
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.model === 'string') add(parsed.model, 'settings 默认');
+        if (parsed.env && typeof parsed.env === 'object') {
+          for (const [key, val] of Object.entries(parsed.env)) {
+            if (/_MODEL$/i.test(key) && typeof val === 'string') {
+              const shortRole = key.replace(/^ANTHROPIC_(?:DEFAULT_)?/i, '').replace(/_MODEL$/i, '').toLowerCase();
+              add(val, shortRole || 'env');
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // settings.json 读取或解析失败时忽略，继续补充标准别名
+  }
+
+  if (typeof env.CLAUDE_MODELS === 'string' && env.CLAUDE_MODELS.trim()) {
+    for (const item of env.CLAUDE_MODELS.split(',')) add(item);
+  }
+  for (const alias of ['opus', 'sonnet', 'haiku']) {
+    add(alias, `别名 ${alias}`);
+  }
+  return models;
+}
+
+async function detectAvailableModels(cliBins, childEnv) {
+  const result = { agy: [], claude: [] };
+  if (cliBins.agy) {
+    try {
+      const { stdout } = await runFile(cliBins.agy, ['models'], { env: childEnv, timeout: 15_000, maxBuffer: 512_000 });
+      result.agy = parseAgyModelsOutput(stdout);
+    } catch (err) {
+      console.warn(`[runner] 获取 agy 模型列表失败: ${err.message}`);
+    }
+  }
+  if (cliBins.claude) {
+    result.claude = detectClaudeModels();
+  }
+  return result;
+}
+
 function buildSingleRoundPrompt(job) {
   return [
     '请加载并严格执行技能 `mr-review-loop` 的【单轮模式（single-round）】处理以下 MR：',
@@ -381,12 +456,14 @@ async function startRunner() {
   const cliBins = detectCli();
   const capabilities = Object.entries(cliBins).filter(([, p]) => Boolean(p)).map(([name]) => name);
   const childEnv = buildChildEnv(cliBins);
+  const availableModels = await detectAvailableModels(cliBins, childEnv);
   const logDir = path.join(os.homedir(), '.local', 'state', 'mr-review-loop', 'logs');
   fs.mkdirSync(logDir, { recursive: true });
 
   console.log(`[runner] 已启动 ${runnerName} -> ${dashboardUrl}`);
   console.log(`[runner] 监控仓库: ${repos.join(', ')}`);
   console.log(`[runner] 可用执行器: ${capabilities.join(', ') || '无'} (agy=${cliBins.agy || '未找到'}, claude=${cliBins.claude || '未找到'})`);
+  console.log(`[runner] 模型列表: agy=${availableModels.agy.length} 个, claude=${availableModels.claude.length} 个`);
 
   const WORKTREE_CACHE_TTL = 60_000;
   const processStartedAt = new Date().toISOString();
@@ -422,7 +499,10 @@ async function startRunner() {
       capabilities,
       busyJobId,
     };
-    if (trees) payload.worktrees = [...trees.keys()];
+    if (trees) {
+      payload.worktrees = [...trees.keys()];
+      payload.models = availableModels;
+    }
     const res = await requestJson(dashboardUrl, '/api/review-loop/runner/heartbeat', {
       method: 'POST',
       token,
@@ -582,6 +662,8 @@ module.exports = {
   parseEnvFile,
   detectCli,
   buildChildEnv,
+  parseAgyModelsOutput,
+  detectClaudeModels,
   buildSingleRoundPrompt,
   buildRunnerCommand,
   parseLoopResult,

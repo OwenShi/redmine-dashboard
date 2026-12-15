@@ -449,6 +449,7 @@ button.wb-tag[aria-pressed="true"] { background: var(--tag-bg, var(--accent-soft
   color: var(--text);
   font-size: 12px;
 }
+.wb-loop-model-select { max-width: 190px; }
 .wb-loop-reason { font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .wb-loop-details summary { cursor: pointer; font-size: 11.5px; color: var(--dim); }
 .wb-loop-log {

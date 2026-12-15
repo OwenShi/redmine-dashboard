@@ -21,6 +21,21 @@ function normalizeRunner(value, fallback = 'agy') {
   return VALID_RUNNERS.has(name) ? name : fallback;
 }
 
+function sanitizeModelList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const id = item && typeof item.id === 'string' ? item.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id;
+    out.push({ id: id.slice(0, 120), label: label.slice(0, 160) });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 function normalizeMaxRounds(value, fallback = 3) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 10) return fallback;
@@ -205,6 +220,7 @@ function createReviewLoopApi(deps = {}) {
         startedAt: null,
         capabilities: [],
         worktrees: [],
+        models: { agy: [], claude: [] },
         busyJobId: '',
         lastSeenAt: null,
         paused: Boolean(control.paused),
@@ -214,6 +230,7 @@ function createReviewLoopApi(deps = {}) {
     }
     const lastSeenMs = Date.parse(state.runner.lastSeenAt || '') || 0;
     return {
+      models: { agy: [], claude: [] },
       ...state.runner,
       online: Boolean(lastSeenMs && now() - lastSeenMs <= RUNNER_ONLINE_MS),
       paused: Boolean(control.paused),
@@ -686,6 +703,12 @@ function createReviewLoopApi(deps = {}) {
       const stamp = new Date(now()).toISOString();
       const pidNum = Number(body.pid);
       const busyJobId = typeof body.busyJobId === 'string' ? body.busyJobId : '';
+      const nextModels = body.models && typeof body.models === 'object'
+        ? {
+            agy: sanitizeModelList(body.models.agy),
+            claude: sanitizeModelList(body.models.claude),
+          }
+        : (state.runner?.models || { agy: [], claude: [] });
       state.runner = {
         name: String(body.name || 'mac-runner').slice(0, 80),
         host: String(body.host || '').slice(0, 120),
@@ -693,6 +716,7 @@ function createReviewLoopApi(deps = {}) {
         startedAt: typeof body.startedAt === 'string' ? body.startedAt : (state.runner?.startedAt || null),
         capabilities: Array.isArray(body.capabilities) ? body.capabilities.filter((c) => VALID_RUNNERS.has(c)) : [],
         worktrees: Array.isArray(body.worktrees) ? body.worktrees.slice(0, 100) : (state.runner?.worktrees || []),
+        models: nextModels,
         busyJobId,
         lastSeenAt: stamp,
       };

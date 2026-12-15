@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-server');
 const { createReviewLoopApi } = require('../review-loop-server');
-const { parseLoopResult, buildRunnerCommand, detectCli } = require('../review-loop-runner');
+const { parseLoopResult, buildRunnerCommand, detectCli, parseAgyModelsOutput, detectClaudeModels } = require('../review-loop-runner');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -483,6 +483,70 @@ test('看板远程管理 Runner：暂停/恢复接单、中止当前任务、一
       body: { name: 'mac', host: 'mac.local', pid: 12346, capabilities: ['agy'], busyJobId: '' },
     });
     assert.equal(hbRestart2.body.control.restartId, '');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeModels、runner.models', async () => {
+  const rawAgy = '\x1b[2K\r⠋ Fetching...\r\ngemini-4-neon-high             Gemini 4 Neon (High)\ngemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n';
+  const agyModels = parseAgyModelsOutput(rawAgy);
+  assert.deepEqual(agyModels, [
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+  ]);
+
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-claude-home-'));
+  try {
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({
+      model: 'opus[1m]',
+      env: {
+        ANTHROPIC_API_KEY: 'sk-secret-must-not-appear',
+        ANTHROPIC_DEFAULT_DEMO_MODEL: 'your-demo-model-name-here',
+        ANTHROPIC_MODEL: 'deepseek-v4.1-flash',
+      },
+    }));
+    const claudeModels = detectClaudeModels(fakeHome, { CLAUDE_MODELS: 'custom-claude-x' });
+    const serialized = JSON.stringify(claudeModels);
+    assert.equal(serialized.includes('sk-secret'), false);
+    assert.equal(serialized.includes('your-demo-model'), false);
+    assert.ok(claudeModels.some((m) => m.id === 'opus[1m]'));
+    assert.ok(claudeModels.some((m) => m.id === 'deepseek-v4.1-flash'));
+    assert.ok(claudeModels.some((m) => m.id === 'custom-claude-x'));
+    assert.ok(claudeModels.some((m) => m.id === 'sonnet'));
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: {
+        name: 'mac',
+        host: 'mac.local',
+        capabilities: ['agy', 'claude'],
+        models: {
+          agy: [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }],
+          claude: [{ id: 'opus[1m]', label: 'settings 默认 (opus[1m])' }],
+        },
+        busyJobId: '',
+      },
+    });
+    // 运行期轻心跳不传 models 时，不应清空已有 models
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: { name: 'mac', host: 'mac.local', capabilities: ['agy', 'claude'], busyJobId: 'job-1' },
+    });
+    const stateRes = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(stateRes.body.runner.models.agy[0].id, 'gemini-4-neon-high');
+    assert.equal(stateRes.body.runner.models.claude[0].id, 'opus[1m]');
   } finally {
     h.cleanup();
   }

@@ -3,6 +3,13 @@
 const WORKBENCH_STORAGE = 'rb_workbench_v1';
 const REVIEW_LOOP_TOKEN_KEY = 'rb_review_loop_token';
 const REVIEW_LOOP_RUNNER_KEY = 'rb_review_loop_runner';
+const REVIEW_LOOP_MODEL_AGY_KEY = 'rb_review_loop_model_agy';
+const REVIEW_LOOP_MODEL_CLAUDE_KEY = 'rb_review_loop_model_claude';
+const REVIEW_LOOP_CLAUDE_FALLBACK_MODELS = [
+  { id: 'opus', label: '别名 opus' },
+  { id: 'sonnet', label: '别名 sonnet' },
+  { id: 'haiku', label: '别名 haiku' },
+];
 const REVIEW_LOOP_POLL_ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting_ci', 'waiting_pipeline', 'watching']);
 const REVIEW_LOOP_STATUS_META = {
   watching: { label: '托管巡检中', tone: 'waiting' },
@@ -320,6 +327,12 @@ function workbench() {
         settingsOpen: false,
         tokenInput: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_TOKEN_KEY)) || '',
         defaultRunnerChoice: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_RUNNER_KEY)) || '',
+        defaultModels: {
+          agy: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_MODEL_AGY_KEY)) || '',
+          claude: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_MODEL_CLAUDE_KEY)) || '',
+        },
+        draftRunners: {},
+        draftModels: {},
       },
       searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0,
       copyFallback: '',
@@ -885,18 +898,55 @@ function workbench() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
     },
     reviewLoopRunnerChoice(mr) {
-      return this.reviewLoopItem(mr)?.runner || this.wb.reviewLoop.defaultRunnerChoice || this.wb.reviewLoop.defaultRunner || 'agy';
+      const key = mr ? this.workbenchMrKey(mr) : '';
+      return this.reviewLoopItem(mr)?.runner
+        || (key && this.wb.reviewLoop.draftRunners[key])
+        || this.wb.reviewLoop.defaultRunnerChoice
+        || this.wb.reviewLoop.defaultRunner
+        || 'agy';
+    },
+    reviewLoopModelsFor(runner) {
+      const target = runner === 'claude' ? 'claude' : 'agy';
+      const reported = this.wb.reviewLoop.runner?.models?.[target];
+      if (Array.isArray(reported) && reported.length) return reported;
+      return target === 'claude' ? REVIEW_LOOP_CLAUDE_FALLBACK_MODELS : [];
+    },
+    reviewLoopModelOptions(mr) {
+      const runner = this.reviewLoopRunnerChoice(mr);
+      const list = [...this.reviewLoopModelsFor(runner)];
+      const selected = this.reviewLoopModelChoice(mr);
+      if (selected && !list.some((item) => item.id === selected)) {
+        list.unshift({ id: selected, label: selected });
+      }
+      return list;
+    },
+    reviewLoopModelChoice(mr) {
+      const key = mr ? this.workbenchMrKey(mr) : '';
+      const existing = this.reviewLoopItem(mr);
+      if (existing) return existing.model || '';
+      if (key && this.wb.reviewLoop.draftModels[key] !== undefined) {
+        return this.wb.reviewLoop.draftModels[key];
+      }
+      const runner = this.reviewLoopRunnerChoice(mr);
+      return this.wb.reviewLoop.defaultModels?.[runner] || '';
     },
     saveReviewLoopSettings() {
       const rl = this.wb.reviewLoop;
       const token = rl.tokenInput.trim();
       const runner = ['agy', 'claude'].includes(rl.defaultRunnerChoice) ? rl.defaultRunnerChoice : rl.defaultRunner;
+      const agyModel = String(rl.defaultModels?.agy || '').trim();
+      const claudeModel = String(rl.defaultModels?.claude || '').trim();
       rl.tokenInput = token;
       rl.defaultRunnerChoice = runner;
+      rl.defaultModels = { agy: agyModel, claude: claudeModel };
       try {
         if (token) localStorage.setItem(REVIEW_LOOP_TOKEN_KEY, token);
         else localStorage.removeItem(REVIEW_LOOP_TOKEN_KEY);
         localStorage.setItem(REVIEW_LOOP_RUNNER_KEY, runner);
+        if (agyModel) localStorage.setItem(REVIEW_LOOP_MODEL_AGY_KEY, agyModel);
+        else localStorage.removeItem(REVIEW_LOOP_MODEL_AGY_KEY);
+        if (claudeModel) localStorage.setItem(REVIEW_LOOP_MODEL_CLAUDE_KEY, claudeModel);
+        else localStorage.removeItem(REVIEW_LOOP_MODEL_CLAUDE_KEY);
       } catch {}
       rl.settingsOpen = false;
       this.setWorkbenchNotice('已保存托管设置');
@@ -979,6 +1029,8 @@ function workbench() {
       const nextEnabled = !(existing && existing.enabled);
       rl.busy[key] = true;
       try {
+        const runner = this.reviewLoopRunnerChoice(mr);
+        const model = this.reviewLoopModelChoice(mr);
         const data = await this.reviewLoopApi('/api/review-loop/watch', {
           method: 'POST',
           body: {
@@ -990,7 +1042,8 @@ function workbench() {
             sourceBranch: mr.source_branch || '',
             targetBranch: mr.target_branch || '',
             enabled: nextEnabled,
-            runner: existing?.runner || rl.defaultRunnerChoice || rl.defaultRunner || 'agy',
+            runner,
+            model,
           },
         });
         this.applyReviewLoopState(data.state);
@@ -1003,12 +1056,17 @@ function workbench() {
         rl.busy[key] = false;
       }
     },
-    async changeReviewLoopRunner(mr, runner) {
+    async onReviewLoopRunnerSelect(mr, runner) {
       if (!mr || !['agy', 'claude'].includes(runner)) return;
       const key = this.workbenchMrKey(mr);
       const rl = this.wb.reviewLoop;
+      const nextModel = rl.defaultModels?.[runner] || '';
       const existing = this.reviewLoopItem(mr);
-      if (!existing) return;
+      if (!existing) {
+        rl.draftRunners[key] = runner;
+        rl.draftModels[key] = nextModel;
+        return;
+      }
       rl.busy[key] = true;
       try {
         const data = await this.reviewLoopApi('/api/review-loop/watch', {
@@ -1017,6 +1075,7 @@ function workbench() {
             projectId: mr.project_id,
             iid: mr.iid,
             runner,
+            model: nextModel,
             skipEvaluate: true,
           },
         });
@@ -1024,6 +1083,36 @@ function workbench() {
         this.setWorkbenchNotice('已切换执行器为 ' + runner);
       } catch (err) {
         this.setWorkbenchNotice('切换失败：' + err.message);
+        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+      } finally {
+        rl.busy[key] = false;
+      }
+    },
+    async onReviewLoopModelSelect(mr, model) {
+      if (!mr) return;
+      const key = this.workbenchMrKey(mr);
+      const rl = this.wb.reviewLoop;
+      const nextModel = String(model || '').trim();
+      const existing = this.reviewLoopItem(mr);
+      if (!existing) {
+        rl.draftModels[key] = nextModel;
+        return;
+      }
+      rl.busy[key] = true;
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/watch', {
+          method: 'POST',
+          body: {
+            projectId: mr.project_id,
+            iid: mr.iid,
+            model: nextModel,
+            skipEvaluate: true,
+          },
+        });
+        this.applyReviewLoopState(data.state);
+        this.setWorkbenchNotice(nextModel ? ('已切换模型为 ' + nextModel) : '已恢复使用默认模型');
+      } catch (err) {
+        this.setWorkbenchNotice('切换模型失败：' + err.message);
         if (/Token/i.test(err.message)) rl.settingsOpen = true;
       } finally {
         rl.busy[key] = false;
@@ -1049,6 +1138,7 @@ function workbench() {
               targetBranch: mr.target_branch || '',
               enabled: true,
               runner: this.reviewLoopRunnerChoice(mr),
+              model: this.reviewLoopModelChoice(mr),
               skipEvaluate: true,
             },
           });

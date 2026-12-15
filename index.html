@@ -78,6 +78,12 @@
     </div>
 
     <div class="controls">
+      <button type="button" class="filter-chip wb-loop-status-btn" x-show="hasWorkbench"
+              @click="openReviewLoopConsole()"
+              :title="wb.reviewLoop.runner?.online ? (wb.reviewLoop.runner?.paused ? 'Runner 在线（已暂停接单）' : 'Runner 在线：' + (wb.reviewLoop.runner?.name || 'mac-runner')) : 'Mac Runner 离线或未配置'">
+        <span class="wb-loop-dot" :class="{ online: wb.reviewLoop.runner?.online && !wb.reviewLoop.runner?.paused, paused: wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused }" aria-hidden="true"></span>
+        <span x-text="wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused ? 'Runner 已暂停' : '自动收敛 ' + reviewLoopManagedCount"></span>
+      </button>
       <button class="wb-search-trigger" x-show="hasWorkbench" type="button" x-ref="wbSearchButton" @click="openWorkbenchSearch()"
               aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">
         <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>全局查找</span><kbd>⌘K</kbd>
@@ -166,12 +172,6 @@
         </div>
         <div class="wb-actions" style="margin-left:auto">
           <span class="wb-sync" role="status" x-text="wb.loading ? (wb.remaining ? '正在核对 ' + wb.remaining + ' 项' : '同步中…') : wb.fetchedAt ? '同步于 ' + formatSyncTime(wb.fetchedAt) : ''"></span>
-          <button type="button" class="filter-chip wb-loop-status-btn"
-                  @click="openReviewLoopConsole()"
-                  :title="wb.reviewLoop.runner?.online ? (wb.reviewLoop.runner?.paused ? 'Runner 在线（已暂停接单）' : 'Runner 在线：' + (wb.reviewLoop.runner?.name || 'mac-runner')) : 'Mac Runner 离线或未配置'">
-            <span class="wb-loop-dot" :class="{ online: wb.reviewLoop.runner?.online && !wb.reviewLoop.runner?.paused, paused: wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused }" aria-hidden="true"></span>
-            <span x-text="wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused ? 'Runner 已暂停' : '自动收敛 ' + reviewLoopManagedCount"></span>
-          </button>
           <button type="button" class="filter-chip" :class="{ active: wb.section === 'brief' }"
                   :aria-pressed="wb.section === 'brief'"
                   @click="wb.section = wb.section === 'brief' ? 'queue' : 'brief'"
@@ -508,10 +508,19 @@
                             <div class="wb-loop-controls">
                               <select class="wb-loop-select" aria-label="选择执行器"
                                       :value="reviewLoopRunnerChoice(mr)"
-                                      :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || !reviewLoopItem(mr) || reviewLoopItem(mr)?.status === 'running'"
-                                      @change="changeReviewLoopRunner(mr, $event.target.value)">
+                                      :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                      @change="onReviewLoopRunnerSelect(mr, $event.target.value)">
                                 <option value="agy">agy</option>
                                 <option value="claude">claude</option>
+                              </select>
+                              <select class="wb-loop-select wb-loop-model-select" aria-label="选择模型"
+                                      :value="reviewLoopModelChoice(mr)"
+                                      :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                      @change="onReviewLoopModelSelect(mr, $event.target.value)">
+                                <option value="">默认模型</option>
+                                <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
+                                  <option :value="m.id" x-text="m.label"></option>
+                                </template>
                               </select>
                               <button class="filter-chip" type="button"
                                       :class="{ active: reviewLoopItem(mr)?.enabled }"
@@ -527,6 +536,9 @@
                                       @click="resetReviewLoop(mr)">重置</button>
                             </div>
                           </div>
+                          <p class="wb-loop-reason wb-muted" x-show="!reviewLoopItem(mr)">
+                            开启后自动监听 web-ai-review，发现 code-ai 评论时由本机 Runner 自动修复并回复。
+                          </p>
                           <p class="wb-loop-reason wb-muted" x-show="reviewLoopItem(mr)?.lastReason"
                              x-text="reviewLoopItem(mr)?.lastReason"></p>
                           <p class="wb-action-reason" x-show="reviewLoopItem(mr)?.lastError"
@@ -1202,10 +1214,19 @@
                       <div class="wb-loop-controls">
                         <select class="wb-loop-select" aria-label="选择执行器"
                                 :value="reviewLoopRunnerChoice(mr)"
-                                :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || !reviewLoopItem(mr) || reviewLoopItem(mr)?.status === 'running'"
-                                @change="changeReviewLoopRunner(mr, $event.target.value)">
+                                :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                @change="onReviewLoopRunnerSelect(mr, $event.target.value)">
                           <option value="agy">agy</option>
                           <option value="claude">claude</option>
+                        </select>
+                        <select class="wb-loop-select wb-loop-model-select" aria-label="选择模型"
+                                :value="reviewLoopModelChoice(mr)"
+                                :disabled="wb.reviewLoop.busy[workbenchMrKey(mr)] || reviewLoopItem(mr)?.status === 'running'"
+                                @change="onReviewLoopModelSelect(mr, $event.target.value)">
+                          <option value="">默认模型</option>
+                          <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
+                            <option :value="m.id" x-text="m.label"></option>
+                          </template>
                         </select>
                         <button class="filter-chip" type="button"
                                 :class="{ active: reviewLoopItem(mr)?.enabled }"
@@ -1221,6 +1242,9 @@
                                 @click="resetReviewLoop(mr)">重置</button>
                       </div>
                     </div>
+                    <p class="wb-loop-reason wb-muted" x-show="!reviewLoopItem(mr)">
+                      开启后自动监听 web-ai-review，发现 code-ai 评论时由本机 Runner 自动修复并回复。
+                    </p>
                     <p class="wb-loop-reason wb-muted" x-show="reviewLoopItem(mr)?.lastReason"
                        x-text="reviewLoopItem(mr)?.lastReason"></p>
                   </div>
@@ -1372,7 +1396,7 @@
     <span class="dot-sep" :title="mrStatus?.available && mrStatus.openCount != null ? '含开放 MR ' + mrStatus.openCount + ' 条（全量）' + (mrStatus.truncated ? '及近期历史 100 条' : '及近期历史 MR') : ''">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1215.2</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1215.3</span>
   </footer>
 </div>
 
@@ -1436,6 +1460,24 @@
       <select id="wb-loop-default-runner" class="wb-loop-select" x-model="wb.reviewLoop.defaultRunnerChoice">
         <option value="agy">agy（默认）</option>
         <option value="claude">claude</option>
+      </select>
+    </div>
+    <div class="wb-loop-field">
+      <label for="wb-loop-model-agy">agy 默认模型</label>
+      <select id="wb-loop-model-agy" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.agy">
+        <option value="">使用 CLI 默认</option>
+        <template x-for="m in reviewLoopModelsFor('agy')" :key="m.id">
+          <option :value="m.id" x-text="m.label"></option>
+        </template>
+      </select>
+    </div>
+    <div class="wb-loop-field">
+      <label for="wb-loop-model-claude">claude 默认模型</label>
+      <select id="wb-loop-model-claude" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.claude">
+        <option value="">使用 CLI 默认</option>
+        <template x-for="m in reviewLoopModelsFor('claude')" :key="m.id">
+          <option :value="m.id" x-text="m.label"></option>
+        </template>
       </select>
     </div>
     <div class="wb-actions">

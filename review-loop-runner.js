@@ -127,7 +127,7 @@ function parseAgyModelsOutput(rawText) {
   for (const rawLine of clean.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = line.match(/^([a-z0-9][a-z0-9._:-]+)\s{2,}(.+)$/i);
+    const match = line.match(/^([a-z0-9][a-z0-9._:-]+)(?:\t+|\s{2,})(.+)$/i);
     if (!match) continue;
     const id = match[1].trim();
     const label = match[2].trim();
@@ -177,20 +177,15 @@ function detectClaudeModels(homeDir = os.homedir(), env = process.env) {
   return models;
 }
 
-async function detectAvailableModels(cliBins, childEnv) {
-  const result = { agy: [], claude: [] };
-  if (cliBins.agy) {
-    try {
-      const { stdout } = await runFile(cliBins.agy, ['models'], { env: childEnv, timeout: 15_000, maxBuffer: 512_000 });
-      result.agy = parseAgyModelsOutput(stdout);
-    } catch (err) {
-      console.warn(`[runner] 获取 agy 模型列表失败: ${err.message}`);
-    }
+async function detectAgyModels(cliBins, childEnv) {
+  if (!cliBins.agy) return [];
+  try {
+    const { stdout, stderr } = await runFile(cliBins.agy, ['models'], { env: childEnv, timeout: 45_000, maxBuffer: 512_000 });
+    return parseAgyModelsOutput(`${stdout || ''}\n${stderr || ''}`);
+  } catch (err) {
+    console.warn(`[runner] 获取 agy 模型列表失败: ${err.message}`);
+    return [];
   }
-  if (cliBins.claude) {
-    result.claude = detectClaudeModels();
-  }
-  return result;
 }
 
 function buildSingleRoundPrompt(job) {
@@ -456,14 +451,17 @@ async function startRunner() {
   const cliBins = detectCli();
   const capabilities = Object.entries(cliBins).filter(([, p]) => Boolean(p)).map(([name]) => name);
   const childEnv = buildChildEnv(cliBins);
-  const availableModels = await detectAvailableModels(cliBins, childEnv);
+  const availableModels = {
+    agy: [],
+    claude: cliBins.claude ? detectClaudeModels() : [],
+  };
   const logDir = path.join(os.homedir(), '.local', 'state', 'mr-review-loop', 'logs');
   fs.mkdirSync(logDir, { recursive: true });
 
   console.log(`[runner] 已启动 ${runnerName} -> ${dashboardUrl}`);
   console.log(`[runner] 监控仓库: ${repos.join(', ')}`);
   console.log(`[runner] 可用执行器: ${capabilities.join(', ') || '无'} (agy=${cliBins.agy || '未找到'}, claude=${cliBins.claude || '未找到'})`);
-  console.log(`[runner] 模型列表: agy=${availableModels.agy.length} 个, claude=${availableModels.claude.length} 个`);
+  console.log(`[runner] 初始模型: claude=${availableModels.claude.length} 个（agy 模型列表正在后台探测）`);
 
   const WORKTREE_CACHE_TTL = 60_000;
   const processStartedAt = new Date().toISOString();
@@ -619,6 +617,14 @@ async function startRunner() {
   process.on('SIGTERM', () => { stopping = true; });
 
   let restartExit = false;
+  if (cliBins.agy) {
+    detectAgyModels(cliBins, childEnv).then((models) => {
+      if (!models.length || stopping) return;
+      availableModels.agy = models;
+      console.log(`[runner] 已探测到 agy 模型: ${models.length} 个`);
+      sendHeartbeat({ includeWorktrees: true }).catch(() => {});
+    });
+  }
   while (!stopping) {
     try {
       const { trees, control } = await sendHeartbeat();

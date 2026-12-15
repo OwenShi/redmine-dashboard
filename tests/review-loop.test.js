@@ -489,7 +489,7 @@ test('看板远程管理 Runner：暂停/恢复接单、中止当前任务、一
 });
 
 test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeModels、runner.models', async () => {
-  const rawAgy = '\x1b[2K\r⠋ Fetching...\r\ngemini-4-neon-high             Gemini 4 Neon (High)\ngemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n';
+  const rawAgy = '\x1b[2K\r⠋ Fetching...\r\ngemini-4-neon-high             Gemini 4 Neon (High)\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n';
   const agyModels = parseAgyModelsOutput(rawAgy);
   assert.deepEqual(agyModels, [
     { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },

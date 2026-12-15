@@ -322,6 +322,7 @@ function workbench() {
         runner: null,
         items: {},
         busy: {},
+        itemErrors: {},
         controlBusy: false,
         error: '',
         settingsOpen: false,
@@ -832,6 +833,7 @@ function workbench() {
     },
 
     workbenchMrKey(mr) { return refKey(mrRef(mr)); },
+    reviewLoopMrKey(mr) { return mr ? String(mr.project_id) + '!' + String(mr.iid) : ''; },
     wbDiscussionLabel(state) {
       return ({ self: '我发起 · 未解决', replied: '我已回复 · 未解决', unanswered: '我尚未回复', open: '未解决' })[state];
     },
@@ -846,7 +848,11 @@ function workbench() {
       }
       const res = await fetch(apiPath, options);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+      if (!res.ok) {
+        const err = new Error(data.error || 'HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
       return data;
     },
     applyReviewLoopState(data) {
@@ -887,8 +893,8 @@ function workbench() {
       }, 20_000);
     },
     reviewLoopItem(mr) {
-      if (!mr) return null;
-      return this.wb.reviewLoop.items[this.workbenchMrKey(mr)] || null;
+      const key = this.reviewLoopMrKey(mr);
+      return key ? (this.wb.reviewLoop.items[key] || null) : null;
     },
     reviewLoopStatusMeta(item) {
       if (!item) return { label: '未托管', tone: 'neutral' };
@@ -898,7 +904,7 @@ function workbench() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
     },
     reviewLoopRunnerChoice(mr) {
-      const key = mr ? this.workbenchMrKey(mr) : '';
+      const key = this.reviewLoopMrKey(mr);
       return this.reviewLoopItem(mr)?.runner
         || (key && this.wb.reviewLoop.draftRunners[key])
         || this.wb.reviewLoop.defaultRunnerChoice
@@ -921,7 +927,7 @@ function workbench() {
       return list;
     },
     reviewLoopModelChoice(mr) {
-      const key = mr ? this.workbenchMrKey(mr) : '';
+      const key = this.reviewLoopMrKey(mr);
       const existing = this.reviewLoopItem(mr);
       if (existing) return existing.model || '';
       if (key && this.wb.reviewLoop.draftModels[key] !== undefined) {
@@ -929,6 +935,15 @@ function workbench() {
       }
       const runner = this.reviewLoopRunnerChoice(mr);
       return this.wb.reviewLoop.defaultModels?.[runner] || '';
+    },
+    handleReviewLoopWriteError(key, err) {
+      const rl = this.wb.reviewLoop;
+      if (key) rl.itemErrors[key] = err.message;
+      this.setWorkbenchNotice('操作失败：' + err.message);
+      if (err.status === 401 || /Token|鉴权/i.test(err.message)) {
+        rl.error = err.message;
+        rl.settingsOpen = true;
+      }
     },
     saveReviewLoopSettings() {
       const rl = this.wb.reviewLoop;
@@ -939,6 +954,8 @@ function workbench() {
       rl.tokenInput = token;
       rl.defaultRunnerChoice = runner;
       rl.defaultModels = { agy: agyModel, claude: claudeModel };
+      rl.error = '';
+      rl.itemErrors = {};
       try {
         if (token) localStorage.setItem(REVIEW_LOOP_TOKEN_KEY, token);
         else localStorage.removeItem(REVIEW_LOOP_TOKEN_KEY);
@@ -1022,11 +1039,12 @@ function workbench() {
     },
     async toggleReviewLoop(mr) {
       if (!mr) return;
-      const key = this.workbenchMrKey(mr);
+      const key = this.reviewLoopMrKey(mr);
       const rl = this.wb.reviewLoop;
       if (rl.busy[key]) return;
       const existing = this.reviewLoopItem(mr);
       const nextEnabled = !(existing && existing.enabled);
+      delete rl.itemErrors[key];
       rl.busy[key] = true;
       try {
         const runner = this.reviewLoopRunnerChoice(mr);
@@ -1050,15 +1068,14 @@ function workbench() {
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(nextEnabled ? '已开启 AI Review 自动收敛托管' : '已暂停托管');
       } catch (err) {
-        this.setWorkbenchNotice('操作失败：' + err.message);
-        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+        this.handleReviewLoopWriteError(key, err);
       } finally {
         rl.busy[key] = false;
       }
     },
     async onReviewLoopRunnerSelect(mr, runner) {
       if (!mr || !['agy', 'claude'].includes(runner)) return;
-      const key = this.workbenchMrKey(mr);
+      const key = this.reviewLoopMrKey(mr);
       const rl = this.wb.reviewLoop;
       const nextModel = rl.defaultModels?.[runner] || '';
       const existing = this.reviewLoopItem(mr);
@@ -1067,6 +1084,7 @@ function workbench() {
         rl.draftModels[key] = nextModel;
         return;
       }
+      delete rl.itemErrors[key];
       rl.busy[key] = true;
       try {
         const data = await this.reviewLoopApi('/api/review-loop/watch', {
@@ -1082,15 +1100,14 @@ function workbench() {
         this.applyReviewLoopState(data.state);
         this.setWorkbenchNotice('已切换执行器为 ' + runner);
       } catch (err) {
-        this.setWorkbenchNotice('切换失败：' + err.message);
-        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+        this.handleReviewLoopWriteError(key, err);
       } finally {
         rl.busy[key] = false;
       }
     },
     async onReviewLoopModelSelect(mr, model) {
       if (!mr) return;
-      const key = this.workbenchMrKey(mr);
+      const key = this.reviewLoopMrKey(mr);
       const rl = this.wb.reviewLoop;
       const nextModel = String(model || '').trim();
       const existing = this.reviewLoopItem(mr);
@@ -1098,6 +1115,7 @@ function workbench() {
         rl.draftModels[key] = nextModel;
         return;
       }
+      delete rl.itemErrors[key];
       rl.busy[key] = true;
       try {
         const data = await this.reviewLoopApi('/api/review-loop/watch', {
@@ -1112,17 +1130,17 @@ function workbench() {
         this.applyReviewLoopState(data.state);
         this.setWorkbenchNotice(nextModel ? ('已切换模型为 ' + nextModel) : '已恢复使用默认模型');
       } catch (err) {
-        this.setWorkbenchNotice('切换模型失败：' + err.message);
-        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+        this.handleReviewLoopWriteError(key, err);
       } finally {
         rl.busy[key] = false;
       }
     },
     async runReviewLoopNow(mr) {
       if (!mr) return;
-      const key = this.workbenchMrKey(mr);
+      const key = this.reviewLoopMrKey(mr);
       const rl = this.wb.reviewLoop;
       if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
       rl.busy[key] = true;
       try {
         if (!this.reviewLoopItem(mr)) {
@@ -1152,17 +1170,17 @@ function workbench() {
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(data.item?.lastReason || '已刷新托管状态');
       } catch (err) {
-        this.setWorkbenchNotice('执行失败：' + err.message);
-        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+        this.handleReviewLoopWriteError(key, err);
       } finally {
         rl.busy[key] = false;
       }
     },
     async resetReviewLoop(mr) {
       if (!mr) return;
-      const key = this.workbenchMrKey(mr);
+      const key = this.reviewLoopMrKey(mr);
       const rl = this.wb.reviewLoop;
       if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
       rl.busy[key] = true;
       try {
         const data = await this.reviewLoopApi('/api/review-loop/reset', {
@@ -1173,8 +1191,7 @@ function workbench() {
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice('已重置轮次并恢复托管');
       } catch (err) {
-        this.setWorkbenchNotice('重置失败：' + err.message);
-        if (/Token/i.test(err.message)) rl.settingsOpen = true;
+        this.handleReviewLoopWriteError(key, err);
       } finally {
         rl.busy[key] = false;
       }

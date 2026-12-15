@@ -207,6 +207,7 @@ function dashboard() {
       if (this.syncing) return;
       if (this.tab === 'workbench') return this.refreshWorkbench(force);
       this.loadMrs(force);
+      if (this.hasWorkbench) this.loadReviewLoopState();
       if (this.tab === 'recent') this.loadRecent(force);
       else this.loadOverview(force);
     },
@@ -364,6 +365,9 @@ function dashboard() {
       const key = 'issue:' + idStr;
       this.wb.items[key] = { ...this.wb.items[key], ...issue };
       this.drawerKey = key;
+      if (this.hasWorkbench && !this.wb.reviewLoop.loaded) {
+        this.loadReviewLoopState();
+      }
       if (this.hasWorkbench && !this.wb.items[key]?.relations) {
         this.readWorkbenchRef({ kind: 'issue', id: idStr }).catch(() => {});
       }

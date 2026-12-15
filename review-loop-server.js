@@ -16,6 +16,10 @@ function mrKey(projectId, iid) {
   return String(projectId) + '!' + String(iid);
 }
 
+function normalizeMrKey(raw) {
+  return String(raw || '').trim().replace(/^mr:/i, '');
+}
+
 function normalizeRunner(value, fallback = 'agy') {
   const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return VALID_RUNNERS.has(name) ? name : fallback;
@@ -615,7 +619,7 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/run-now') {
-      const key = String(body.key || '').trim();
+      const key = normalizeMrKey(body.key);
       const entry = state.items[key];
       if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
       if (entry.status === 'running') {
@@ -633,7 +637,7 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/reset') {
-      const key = String(body.key || '').trim();
+      const key = normalizeMrKey(body.key);
       const entry = state.items[key];
       if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
       if (entry.status === 'running') {
@@ -661,7 +665,7 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (req.method === 'DELETE' && pathname === '/api/review-loop/watch') {
-      const key = String(url.searchParams.get('key') || '').trim();
+      const key = normalizeMrKey(url.searchParams.get('key'));
       if (!key || !state.items[key]) return sendJson(res, 404, { error: '未找到该托管 MR' });
       delete state.items[key];
       saveState();

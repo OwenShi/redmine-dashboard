@@ -547,6 +547,39 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
     const stateRes = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
     assert.equal(stateRes.body.runner.models.agy[0].id, 'gemini-4-neon-high');
     assert.equal(stateRes.body.runner.models.claude[0].id, 'opus[1m]');
+
+    // 验证 run-now / reset / DELETE 兼容带 mr: 前缀的 key
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    const runNowPrefixed = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: 'mr:23!40907' },
+    });
+    assert.equal(runNowPrefixed.statusCode, 200);
+    assert.equal(runNowPrefixed.body.item.key, '23!40907');
+
+    const resetPrefixed = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/reset',
+      headers: auth,
+      body: { key: 'mr:23!40907', skipEvaluate: true },
+    });
+    assert.equal(resetPrefixed.statusCode, 200);
+    assert.equal(resetPrefixed.body.item.key, '23!40907');
+
+    const delPrefixed = await h.call({
+      method: 'DELETE',
+      urlPath: '/api/review-loop/watch?key=mr%3A23!40907',
+      headers: auth,
+    });
+    assert.equal(delPrefixed.statusCode, 200);
+    assert.equal(delPrefixed.body.state.items['23!40907'], undefined);
   } finally {
     h.cleanup();
   }

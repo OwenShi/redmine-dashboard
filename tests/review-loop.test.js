@@ -10,6 +10,7 @@ const path = require('node:path');
 const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-server');
 const { createReviewLoopApi } = require('../review-loop-server');
 const { parseLoopResult, buildRunnerCommand, detectCli, parseAgyModelsOutput, detectClaudeModels } = require('../review-loop-runner');
+const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -597,4 +598,112 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
   } finally {
     h.cleanup();
   }
+});
+
+test('结构化诊断：区分核心 CI 失败与 web-ai-review 失败，且始终透出人类评论', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+
+    // 1. web-ai-review failed (allow_failure: true) + check-html/build-html success + @zhixin 未解决人类评论
+    h.mockState.jobs = [
+      { id: 1, name: 'check-html', status: 'success', web_url: 'https://gitlab.example/jobs/1' },
+      { id: 2, name: 'build-html', status: 'success', web_url: 'https://gitlab.example/jobs/2' },
+      { id: 3, name: 'web-ai-review', status: 'failed', allow_failure: true, web_url: 'https://gitlab.example/jobs/3' },
+    ];
+    h.mockState.discussions.push({
+      id: 'disc-human-zhixin',
+      notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '请核对边界情况' }],
+    });
+
+    const aiFailRes = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(aiFailRes.body.item.status, 'ai_review_failed');
+    assert.equal(aiFailRes.body.item.diagnostics.coreCi.status, 'success');
+    assert.equal(aiFailRes.body.item.diagnostics.aiReviewJob.status, 'failed');
+    assert.equal(aiFailRes.body.item.diagnostics.aiReviewJob.url, 'https://gitlab.example/jobs/3');
+    assert.equal(aiFailRes.body.item.diagnostics.discussions.humanCount, 1);
+    assert.deepEqual(aiFailRes.body.item.diagnostics.discussions.humanAuthors, ['zhixin']);
+    assert.ok(aiFailRes.body.item.blockers.some((b) => b.code === 'ai_review_failed'));
+    assert.ok(aiFailRes.body.item.blockers.some((b) => b.code === 'human_discussions'));
+
+    // 2. check-html failed -> ci_failed，记录 failedJobName 与 core_ci_failed blocker
+    h.mockState.jobs[0] = { id: 4, name: 'check-html', status: 'failed', web_url: 'https://gitlab.example/jobs/4' };
+    const coreFailRes = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(coreFailRes.body.item.status, 'ci_failed');
+    assert.equal(coreFailRes.body.item.diagnostics.coreCi.status, 'failed');
+    assert.equal(coreFailRes.body.item.diagnostics.coreCi.failedJobName, 'check-html');
+    assert.equal(coreFailRes.body.item.diagnostics.coreCi.failedJobUrl, 'https://gitlab.example/jobs/4');
+    assert.ok(coreFailRes.body.item.blockers.some((b) => b.code === 'core_ci_failed'));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('工作台降噪：Draft 冲突/CI 降权、长期草稿识别与讨论 Markdown 安全解析', () => {
+  const nowMs = Date.parse('2026-12-15T12:00:00Z');
+  const staleUpdated = new Date(nowMs - (STALE_DRAFT_DAYS + 5) * 86400_000).toISOString();
+  const freshUpdated = new Date(nowMs - 2 * 86400_000).toISOString();
+
+  const staleDraftEntry = workbenchEntry(
+    null,
+    [{
+      iid: 36146,
+      project_id: 7,
+      project_path: 'likema/dbackup2',
+      title: 'Draft: Add nexus core skin',
+      state: 'opened',
+      draft: true,
+      has_conflicts: true,
+      pipeline: { status: 'failed' },
+      updated_at: staleUpdated,
+      web_url: 'https://gitlab.example/7/-/merge_requests/36146',
+      roles: ['author'],
+    }],
+    {},
+    { mine: false, followed: false, inQueue: true, nowMs }
+  );
+  assert.equal(staleDraftEntry.isStaleDraft, true);
+  assert.ok(staleDraftEntry.urgency < 3);
+  assert.equal(wbRowSeverity(staleDraftEntry), '');
+
+  const activeFormalEntry = workbenchEntry(
+    null,
+    [{
+      iid: 40999,
+      project_id: 7,
+      project_path: 'likema/dbackup2',
+      title: 'Fix #165001: active MR',
+      state: 'opened',
+      draft: false,
+      has_conflicts: true,
+      pipeline: { status: 'failed' },
+      updated_at: freshUpdated,
+      web_url: 'https://gitlab.example/7/-/merge_requests/40999',
+      roles: ['author'],
+    }],
+    {},
+    { mine: false, followed: false, inQueue: true, nowMs }
+  );
+  assert.equal(activeFormalEntry.isStaleDraft, false);
+  assert.equal(activeFormalEntry.urgency, 4);
+  assert.equal(wbRowSeverity(activeFormalEntry), 'danger');
+
+  const segs = parseDiscussionSegments('## 标题\n**🟡 逻辑问题：** 使用 `getSets` 处理 <script>alert(1)</script>');
+  assert.deepEqual(segs, [
+    { type: 'text', text: '标题\n' },
+    { type: 'strong', text: '🟡 逻辑问题：' },
+    { type: 'text', text: ' 使用 ' },
+    { type: 'code', text: 'getSets' },
+    { type: 'text', text: ' 处理 <script>alert(1)</script>' },
+  ]);
 });

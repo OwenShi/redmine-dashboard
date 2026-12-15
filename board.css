@@ -3,22 +3,22 @@
    仅暗色主题：表面阶梯 + 1px 顶部微高光 + 统一版心
    ══════════════════════════════════════════════════════════ */
 :root {
-  --bg: #0c1015;
-  --surface: #131920;
-  --surface-2: #19212c;
-  --surface-3: #202a38;
-  --line: #273140;
-  --line-soft: #1b232e;
-  --card-highlight: inset 0 1px 0 rgba(255,255,255,0.04);
+  --bg: #0a0d12;
+  --surface: #11151c;
+  --surface-2: #171d27;
+  --surface-3: #1e2634;
+  --line: rgba(255,255,255,0.09);
+  --line-soft: rgba(255,255,255,0.05);
+  --card-highlight: inset 0 1px 0 rgba(255,255,255,0.035);
   --container-max: 1600px;
   --text: #e9edf3;
   --dim: #9aa5b1;
   --mute: #75808d;
   --accent: #e8a848;          /* 琥珀：品牌 / 强调 */
   --accent-strong: #f2bd6b;
-  --accent-soft: rgba(232,168,72,0.13);
+  --accent-soft: rgba(232,168,72,0.12);
   --teal: #4fc0ae;            /* 青：MR / 流动状态 */
-  --teal-soft: rgba(79,192,174,0.13);
+  --teal-soft: rgba(79,192,174,0.12);
   /* 状态 */
   --st-new: #8a94a2;
   --st-progress: #6aa4f8;
@@ -45,8 +45,8 @@
   /* 语义红/绿（CI、冲突） */
   --ok: #57ab5a;
   --ok-soft: rgba(87,171,90,0.13);
-  --bad: #e5534b;
-  --bad-soft: rgba(229,83,75,0.12);
+  --bad: #f06a64;
+  --bad-soft: rgba(240,106,100,0.12);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --radius: 9px;
@@ -107,17 +107,17 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
   border-bottom: 1px solid var(--line-soft);
 }
 .header-inner {
-  max-width: var(--container-max); margin: 0 auto; min-height: 60px; padding: 8px 28px;
+  max-width: var(--container-max); margin: 0 auto; min-height: 54px; padding: 7px 28px;
   display: grid; grid-template-columns: minmax(220px, 1fr) auto minmax(220px, 1fr);
-  align-items: center; gap: 18px;
+  align-items: center; gap: 16px;
 }
-.brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-mark {
-  width: 34px; height: 34px; display: grid; place-items: center; flex-shrink: 0;
-  border: 1px solid rgba(232,168,72,0.42); border-radius: 8px;
+  width: 30px; height: 30px; display: grid; place-items: center; flex-shrink: 0;
+  border: 1px solid rgba(232,168,72,0.36); border-radius: 7px;
   background: var(--accent-soft); color: var(--accent-strong);
   box-shadow: var(--card-highlight);
-  font: 700 11px/1 var(--mono); letter-spacing: 0.5px;
+  font: 700 10.5px/1 var(--mono); letter-spacing: 0.5px;
 }
 .brand-copy { min-width: 0; }
 .brand h1 { font-size: 15.5px; font-weight: 650; letter-spacing: -0.2px; white-space: nowrap; }

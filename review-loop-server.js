@@ -337,47 +337,145 @@ function createReviewLoopApi(deps = {}) {
       entry.status = 'closed';
       entry.enabled = false;
       entry.pendingJob = null;
+      entry.diagnostics = null;
+      entry.blockers = [];
       entry.lastReason = `MR 已处于 ${mr.state} 状态，已停止托管`;
       entry.updatedAt = stamp;
       saveState();
       return entry;
     }
 
-    const pipelines = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}/pipelines`, {
+    const pipelinesPromise = gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}/pipelines`, {
       per_page: 10,
       sort: 'desc',
     });
+    const discussionsPromise = gitlabGetPages(`/projects/${projectEnc}/merge_requests/${entry.iid}/discussions`).catch(() => null);
+    const userIdPromise = currentGitLabUserId();
+
+    const [pipelines, discussionsRaw, userId] = await Promise.all([
+      pipelinesPromise,
+      discussionsPromise,
+      userIdPromise,
+    ]);
+
     const matchedPipeline = (Array.isArray(pipelines) ? pipelines : []).find((p) => !headSha || p.sha === headSha) || null;
     entry.pipelineId = matchedPipeline?.id || null;
     entry.pipelineStatus = matchedPipeline?.status || '';
 
+    const jobs = matchedPipeline
+      ? await gitlabGetPages(`/projects/${projectEnc}/pipelines/${matchedPipeline.id}/jobs`)
+      : [];
+    const { checkHtml, buildHtml, webAiReview } = summarizeJobs(jobs);
+    const coreJobs = [checkHtml, buildHtml].filter(Boolean);
+    const coreFailedJob = coreJobs.find((j) => FAILED_CI.has(j.status)) || null;
+    const coreActive = coreJobs.some((j) => ACTIVE_CI.has(j.status));
+    const coreStatus = coreFailedJob
+      ? 'failed'
+      : coreActive
+        ? 'running'
+        : coreJobs.length > 0 && coreJobs.every((j) => j.status === 'success')
+          ? 'success'
+          : (coreJobs.length ? coreJobs[0].status : 'none');
+
+    const aiReviewSkipped = Boolean(entry.draft && webAiReview?.status === 'success' && !hasJobArtifacts(webAiReview));
+    const aiReviewFailed = Boolean(webAiReview && FAILED_CI.has(webAiReview.status));
+    const aiReviewActive = Boolean(webAiReview && ACTIVE_CI.has(webAiReview.status));
+
+    const stats = analyzeDiscussions(Array.isArray(discussionsRaw) ? discussionsRaw : [], userId, aiUser);
+    const discussionsAvailable = Array.isArray(discussionsRaw);
+    if (discussionsAvailable) {
+      entry.aiCount = stats.aiItems.length;
+      entry.humanCount = stats.humanItems.length;
+      entry.actionableAiCount = stats.actionableAiItems.length;
+    }
+    const humanAuthors = [...new Set(stats.humanItems.map((item) => item.author).filter(Boolean))];
+
+    entry.diagnostics = {
+      coreCi: {
+        status: coreStatus,
+        failedJobName: coreFailedJob?.name || '',
+        failedJobUrl: coreFailedJob?.web_url || '',
+      },
+      aiReviewJob: {
+        status: aiReviewSkipped ? 'skipped_draft' : (webAiReview?.status || 'none'),
+        name: webAiReview?.name || 'web-ai-review',
+        url: webAiReview?.web_url || '',
+        allowFailure: Boolean(webAiReview?.allow_failure),
+        hasArtifacts: hasJobArtifacts(webAiReview),
+      },
+      discussions: {
+        available: discussionsAvailable,
+        total: stats.totalCount,
+        aiCount: stats.aiItems.length,
+        actionableAiCount: stats.actionableAiItems.length,
+        humanCount: stats.humanItems.length,
+        humanAuthors,
+      },
+    };
+
+    const blockers = [];
+    if (coreFailedJob) {
+      blockers.push({
+        code: 'core_ci_failed',
+        severity: 'danger',
+        title: `代码 CI 失败（${coreFailedJob.name}）`,
+        url: coreFailedJob.web_url || matchedPipeline?.web_url || '',
+        hint: '先修复代码检查或构建失败并重新推送',
+      });
+    }
+    if (aiReviewFailed) {
+      blockers.push({
+        code: 'ai_review_failed',
+        severity: 'attention',
+        title: `AI 审查任务异常（${webAiReview.name} ${webAiReview.status}）`,
+        url: webAiReview.web_url || matchedPipeline?.web_url || '',
+        hint: '点击查看 web-ai-review 日志，必要时在 GitLab 手动重试该 job',
+      });
+    }
+    if (aiReviewSkipped) {
+      blockers.push({
+        code: 'draft_skipped',
+        severity: 'attention',
+        title: 'Draft MR 已被 draft-gate 跳过 AI 审查',
+        url: entry.webUrl || '',
+        hint: '去掉 Draft 标记并触发新流水线后继续自动收敛',
+      });
+    }
+    if (discussionsAvailable && stats.humanItems.length > 0) {
+      blockers.push({
+        code: 'human_discussions',
+        severity: 'danger',
+        title: `存在 ${stats.humanItems.length} 条人类 Reviewer 未解决评论${humanAuthors.length ? `（${humanAuthors.map((a) => '@' + a).join('、')}）` : ''}`,
+        url: entry.webUrl || '',
+        hint: '需人工回复或解决人类评论后，AI 才会继续自动处理',
+      });
+    }
+    entry.blockers = blockers;
+
     if (!matchedPipeline) {
       entry.status = 'waiting_pipeline';
       entry.pendingJob = null;
-      entry.lastReason = '等待当前 HEAD 创建流水线';
+      entry.lastReason = blockers.length
+        ? `等待当前 HEAD 创建流水线；${blockers.map((b) => b.title).join('；')}`
+        : '等待当前 HEAD 创建流水线';
       entry.updatedAt = stamp;
       saveState();
       return entry;
     }
 
-    const jobs = await gitlabGetPages(`/projects/${projectEnc}/pipelines/${matchedPipeline.id}/jobs`);
-    const { checkHtml, buildHtml, webAiReview } = summarizeJobs(jobs);
-    const trackedJobs = [checkHtml, buildHtml, webAiReview].filter(Boolean);
-
-    const failedJob = trackedJobs.find((j) => FAILED_CI.has(j.status));
-    if (failedJob) {
+    if (coreFailedJob) {
       entry.status = 'ci_failed';
       entry.pendingJob = null;
-      entry.lastReason = `CI 任务 ${failedJob.name} ${failedJob.status}`;
+      entry.lastReason = blockers.map((b) => b.title).join('；');
       entry.updatedAt = stamp;
       saveState();
       return entry;
     }
 
-    if (ACTIVE_CI.has(matchedPipeline.status) || trackedJobs.some((j) => ACTIVE_CI.has(j.status))) {
+    if (ACTIVE_CI.has(matchedPipeline.status) || coreActive || aiReviewActive) {
       entry.status = 'waiting_ci';
       entry.pendingJob = null;
-      entry.lastReason = webAiReview && ACTIVE_CI.has(webAiReview.status)
+      entry.lastReason = aiReviewActive
         ? 'web-ai-review 审查中'
         : '前置 CI（check-html / build-html）运行中';
       entry.updatedAt = stamp;
@@ -385,27 +483,32 @@ function createReviewLoopApi(deps = {}) {
       return entry;
     }
 
-    if (entry.draft && webAiReview?.status === 'success' && !hasJobArtifacts(webAiReview)) {
-      entry.status = 'paused_draft';
+    if (aiReviewFailed) {
+      entry.status = 'ai_review_failed';
       entry.pendingJob = null;
-      entry.lastReason = 'MR 为 Draft 且 web-ai-review 已被 draft-gate 跳过，请去掉 Draft 后继续';
+      entry.lastReason = blockers.map((b) => b.title).join('；');
       entry.updatedAt = stamp;
       saveState();
       return entry;
     }
 
-    const [discussions, userId] = await Promise.all([
-      gitlabGetPages(`/projects/${projectEnc}/merge_requests/${entry.iid}/discussions`),
-      currentGitLabUserId(),
-    ]);
-    const stats = analyzeDiscussions(discussions, userId, aiUser);
-    entry.aiCount = stats.aiItems.length;
-    entry.humanCount = stats.humanItems.length;
-    entry.actionableAiCount = stats.actionableAiItems.length;
+    if (aiReviewSkipped) {
+      entry.status = 'paused_draft';
+      entry.pendingJob = null;
+      entry.lastReason = blockers.map((b) => b.title).join('；');
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    if (!discussionsAvailable) {
+      throw new Error('无法拉取 MR 讨论列表');
+    }
 
     if (stats.totalCount === 0 && mr.blocking_discussions_resolved !== false) {
       entry.status = 'converged';
       entry.pendingJob = null;
+      entry.blockers = [];
       entry.lastReason = '未解决讨论已清零，AI Review 已收敛';
       entry.updatedAt = stamp;
       saveState();
@@ -415,8 +518,7 @@ function createReviewLoopApi(deps = {}) {
     if (stats.humanItems.length > 0) {
       entry.status = 'paused_human';
       entry.pendingJob = null;
-      const sample = stats.humanItems[0];
-      entry.lastReason = `存在 ${stats.humanItems.length} 条非 ${aiUser} 讨论（@${sample.author || 'unknown'}），需人工处理`;
+      entry.lastReason = blockers.map((b) => b.title).join('；');
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -579,6 +681,8 @@ function createReviewLoopApi(deps = {}) {
         aiCount: 0,
         humanCount: 0,
         actionableAiCount: 0,
+        diagnostics: null,
+        blockers: [],
         createdAt: stamp,
         updatedAt: stamp,
       };

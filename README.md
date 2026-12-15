@@ -1,6 +1,6 @@
-# Redmine 看板
+# 研发工作台（DevFlow）
 
-Redmine 个人任务看板：按版本与状态聚合个人任务，并自动关联 GitLab Merge Request 状态。
+个人研发工作台：聚合 Redmine 工单、GitLab Merge Request、CI 流水线诊断与 AI Review 自动收敛队列。
 
 ![看板](docs/screenshot-board.png)
 

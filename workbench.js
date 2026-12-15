@@ -25,10 +25,12 @@ const REVIEW_LOOP_STATUS_META = {
   paused_max_rounds: { label: '已达轮数上限，已暂停', tone: 'danger' },
   paused_agent: { label: 'Runner 暂停，请核查', tone: 'danger' },
   paused_timeout: { label: 'Runner 超时未回报', tone: 'danger' },
-  ci_failed: { label: 'CI 失败，已暂停', tone: 'danger' },
+  ci_failed: { label: '代码 CI 失败，已暂停', tone: 'danger' },
+  ai_review_failed: { label: 'AI 审查异常，已暂停', tone: 'attention' },
   disabled: { label: '托管已暂停', tone: 'neutral' },
   closed: { label: 'MR 已结束', tone: 'neutral' },
 };
+const STALE_DRAFT_DAYS = 14;
 const ACTIVE_PIPELINES = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
 const MERGE_CHECKS = new Set(['checking', 'approvals_syncing', 'unchecked', 'preparing']);
 const WORKBENCH_GROUPS = [
@@ -39,7 +41,7 @@ const WORKBENCH_GROUPS = [
 const WORKBENCH_TAGS = {
   ci: { label: 'CI 失败', tone: 'danger' },
   conflict: { label: '冲突', tone: 'danger' },
-  overdue: { label: '已逾期', tone: 'danger' },
+  overdue: { label: '已逾期', tone: 'attention' },
   rebase: { label: '待变基', tone: 'attention' },
   review: { label: '待改动', tone: 'attention' },
   discussion: { label: '待讨论', tone: 'attention' },
@@ -47,6 +49,9 @@ const WORKBENCH_TAGS = {
   dueSoon: { label: '临期', tone: 'attention' },
   urgent: { label: '高优', tone: 'attention' },
   draft: { label: '待转正式', tone: 'attention' },
+  draftCi: { label: '草稿 CI 失败', tone: 'attention' },
+  draftConflict: { label: '草稿冲突', tone: 'neutral' },
+  aiLoop: { label: 'AI 托管', tone: 'waiting' },
   task: { label: '待推进', tone: 'neutral' },
   running: { label: 'CI 运行中', tone: 'waiting' },
   merge: { label: '待合入', tone: 'waiting' },
@@ -79,11 +84,33 @@ function wbPriorityRank(priority) {
 }
 
 function wbRowSeverity(entry) {
-  if (!entry) return '';
+  if (!entry || entry.isStaleDraft) return '';
   if (entry.urgency >= 3) return 'danger';
   if (entry.urgency >= 1.5 || entry.priorityRank >= 4) return 'warn';
-  if (entry.group === 'waiting' || entry.mrs?.some((mr) => mr.state === 'opened')) return 'flow';
   return '';
+}
+
+function parseDiscussionSegments(raw) {
+  const cleaned = String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '· ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+  if (!cleaned) return [];
+  const tokens = cleaned.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g);
+  const out = [];
+  for (const part of tokens) {
+    if (!part) continue;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      out.push({ type: 'strong', text: part.slice(2, -2) });
+    } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      out.push({ type: 'code', text: part.slice(1, -1) });
+    } else {
+      out.push({ type: 'text', text: part });
+    }
+  }
+  return out;
 }
 const MR_ROLE_LABELS = { author: '创建', assignee: '指派', reviewer: '评审', contributor: '有提交' };
 const MERGE_BLOCKERS = {
@@ -187,12 +214,20 @@ function workbenchEntry(issue, mrs, related, meta) {
       }
       continue;
     }
-    if (status === 'failed') attention.push({ kind: 'ci', rank: 4, text: label + 'CI 失败', mr });
-    if (mr.has_conflicts) attention.push({ kind: 'conflict', rank: 3, text: label + '有冲突', mr });
-    if (mr.detailed_merge_status === 'need_rebase') attention.push({ kind: 'rebase', rank: 2, text: label + '需要 rebase', mr });
-    if (mr.detailed_merge_status === 'requested_changes') attention.push({ kind: 'review', rank: 2, text: label + '有评审修改请求', mr });
-    if (mr.has_unresolved_discussions) attention.push({ kind: 'discussion', rank: 1, text: label + '有未解决讨论', mr });
-    if (!blocked && status === 'success' && mr.draft) actions.push(label + '已通过 CI，确认是否转正式');
+    if (mr.draft) {
+      if (status === 'failed') attention.push({ kind: 'draftCi', rank: 1.1, text: label + '草稿 CI 失败', mr });
+      if (mr.has_conflicts) attention.push({ kind: 'draftConflict', rank: 0.7, text: label + '草稿有冲突', mr });
+      if (mr.detailed_merge_status === 'need_rebase') attention.push({ kind: 'rebase', rank: 0.6, text: label + '草稿需要 rebase', mr });
+      if (mr.detailed_merge_status === 'requested_changes') attention.push({ kind: 'review', rank: 1.2, text: label + '有评审修改请求', mr });
+      if (mr.has_unresolved_discussions) attention.push({ kind: 'discussion', rank: 1.0, text: label + '有未解决讨论', mr });
+      if (!blocked && status === 'success') actions.push(label + '已通过 CI，确认是否转正式');
+    } else {
+      if (status === 'failed') attention.push({ kind: 'ci', rank: 4, text: label + 'CI 失败', mr });
+      if (mr.has_conflicts) attention.push({ kind: 'conflict', rank: 3, text: label + '有冲突', mr });
+      if (mr.detailed_merge_status === 'need_rebase') attention.push({ kind: 'rebase', rank: 2, text: label + '需要 rebase', mr });
+      if (mr.detailed_merge_status === 'requested_changes') attention.push({ kind: 'review', rank: 2, text: label + '有评审修改请求', mr });
+      if (mr.has_unresolved_discussions) attention.push({ kind: 'discussion', rank: 1.5, text: label + '有未解决讨论', mr });
+    }
     if (MERGE_BLOCKERS[mr.detailed_merge_status]) addWait('check', label + MERGE_BLOCKERS[mr.detailed_merge_status]);
     if (ACTIVE_PIPELINES.has(status)) addWait('running', label + 'CI 进行中');
     if (!status && !mr.draft && !mr.has_conflicts && !mr.has_unresolved_discussions) addWait('check', label + '待核实 CI');
@@ -205,7 +240,12 @@ function workbenchEntry(issue, mrs, related, meta) {
   }
   if (issue && !closed && !isHold && !/^(testable|resolved|verified)$/i.test(issue.status)) {
     if (dueDays < 0) {
-      attention.push({ kind: 'overdue', rank: 2.5, text: '已逾期 ' + (-dueDays) + ' 天' });
+      const overdueDays = -dueDays;
+      attention.push({
+        kind: 'overdue',
+        rank: overdueDays > 30 ? 1.2 : 2.2,
+        text: '已逾期 ' + overdueDays + ' 天',
+      });
     } else if (dueDays >= 0 && dueDays <= 7) {
       attention.push({
         kind: 'dueSoon',
@@ -239,6 +279,15 @@ function workbenchEntry(issue, mrs, related, meta) {
   if (!closed && !isHold && priorityRank >= 4) tags.add('urgent');
   const updated = [issue?.updated_on, ...mrs.map((mr) => mr.updated_at)].reduce((latest, time) =>
     Math.max(latest, Date.parse(time) || 0), 0);
+  const nowMs = meta.nowMs || Date.now();
+  const isStaleDraft = Boolean(
+    !issue
+    && open.length > 0
+    && open.every((mr) => mr.draft)
+    && !meta.followed
+    && updated > 0
+    && (nowMs - updated) > STALE_DRAFT_DAYS * 86400_000
+  );
   return {
     key: refKey(primary), ref: primary, issue, mrs, qa, dependency,
     title: issue?.subject || mrs[0]?.title || '',
@@ -253,6 +302,7 @@ function workbenchEntry(issue, mrs, related, meta) {
     dueDays,
     priorityRank,
     urgency,
+    isStaleDraft,
     priorityAction,
     tags: [...tags].filter((key) => WORKBENCH_TAGS[key]).map((key) => ({ key, ...WORKBENCH_TAGS[key] })),
     roles: [...new Set(mrs.flatMap((mr) => mr.roles || []))],
@@ -310,7 +360,7 @@ function workbench() {
       scope: 'all', project: '', version: '', role: '', search: '',
       sort: (typeof localStorage !== 'undefined' && localStorage.getItem('rb_wb_sort')) || 'urgency',
       viewId: '', viewName: '', saveViewOpen: false,
-      selected: '', section: 'queue', queue: 'action', tag: '', expanded: {}, worktrees: [], worktreeErrors: [],
+      selected: '', section: 'queue', queue: 'action', tag: '', staleExpanded: false, expanded: {}, worktrees: [], worktreeErrors: [],
       linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
       discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {},
       reviewLoop: {
@@ -323,6 +373,7 @@ function workbench() {
         items: {},
         busy: {},
         itemErrors: {},
+        configOpen: {},
         controlBusy: false,
         error: '',
         settingsOpen: false,
@@ -598,8 +649,14 @@ function workbench() {
       });
       wb.entries = entries;
       wb.visible = visible;
-      wb.active = wb.selected ? entries.find((entry) => entry.key === wb.selected) || null
-        : visible.find((entry) => entry.group === wb.queue && (!wb.tag || entry.tags.some((tag) => tag.key === wb.tag))) || null;
+      const matchFn = (entry) => entry.group === wb.queue && (
+        !wb.tag
+          ? !entry.isStaleDraft || this.entryHasReviewLoop(entry)
+          : (wb.tag === 'aiLoop' ? this.entryHasReviewLoop(entry) : entry.tags.some((tag) => tag.key === wb.tag))
+      );
+      wb.active = wb.selected
+        ? entries.find((entry) => entry.key === wb.selected) || null
+        : (visible.find(matchFn) || visible.find((entry) => entry.group === wb.queue) || null);
     },
     get wbProjects() {
       const unique = new Map();
@@ -639,10 +696,20 @@ function workbench() {
     },
     get wbActiveList() {
       const group = this.wbQueueGroups.find((item) => item.key === this.wb.queue);
-      return group ? group.entries : [];
+      if (!group) return [];
+      return this.wb.staleExpanded ? [...group.activeEntries, ...group.staleEntries] : group.activeEntries;
     },
     wbRowSeverity(entry) {
       return wbRowSeverity(entry);
+    },
+    entryReviewLoopItem(entry) {
+      if (!entry?.mrs?.length) return null;
+      const list = entry.mrs.map((mr) => this.reviewLoopItem(mr)).filter(Boolean);
+      if (!list.length) return null;
+      return list.find((item) => item.enabled) || list[0];
+    },
+    entryHasReviewLoop(entry) {
+      return Boolean(this.entryReviewLoopItem(entry));
     },
     stepWorkbench(delta) {
       const list = this.wbActiveList;
@@ -659,27 +726,63 @@ function workbench() {
     },
     get wbFilterTags() {
       const counts = new Map();
+      let aiLoopCount = 0;
       for (const entry of this.wbVisible) {
         if (entry.group !== this.wb.queue) continue;
+        if (this.entryHasReviewLoop(entry)) aiLoopCount += 1;
         for (const tag of entry.tags) counts.set(tag.key, (counts.get(tag.key) || 0) + 1);
       }
-      return Object.entries(WORKBENCH_TAGS).filter(([key]) => counts.has(key) || key === this.wb.tag)
-        .map(([key, tag]) => ({ ...tag, key, count: counts.get(key) || 0 }));
+      const list = [];
+      if (aiLoopCount > 0 || this.wb.tag === 'aiLoop') {
+        list.push({ ...WORKBENCH_TAGS.aiLoop, key: 'aiLoop', count: aiLoopCount });
+      }
+      for (const [key, tag] of Object.entries(WORKBENCH_TAGS)) {
+        if (key === 'aiLoop') continue;
+        if (key === 'task' && this.wb.tag !== 'task') continue;
+        if (counts.has(key) || key === this.wb.tag) {
+          list.push({ ...tag, key, count: counts.get(key) || 0 });
+        }
+      }
+      return list;
     },
     get wbQueueGroups() {
       const entries = this.wbVisible;
+      const hasQueryOrTag = Boolean(this.wb.search.trim() || this.wb.tag);
       return WORKBENCH_GROUPS.map((group) => {
         const matches = entries.filter((entry) => entry.group === group.key);
-        const filtered = group.key === this.wb.queue && this.wb.tag
-          ? matches.filter((entry) => entry.tags.some((tag) => tag.key === this.wb.tag)) : matches;
-        const blocked = matches.filter((entry) => entry.urgency >= 3).length;
-        return { ...group, total: matches.length, filtered: filtered.length, blocked, entries: filtered };
+        let filtered = matches;
+        if (group.key === this.wb.queue && this.wb.tag) {
+          filtered = this.wb.tag === 'aiLoop'
+            ? matches.filter((entry) => this.entryHasReviewLoop(entry))
+            : matches.filter((entry) => entry.tags.some((tag) => tag.key === this.wb.tag));
+        }
+        const staleEntries = group.key === 'action' && !hasQueryOrTag
+          ? filtered.filter((entry) => entry.isStaleDraft && !this.entryHasReviewLoop(entry))
+          : [];
+        const activeEntries = staleEntries.length
+          ? filtered.filter((entry) => !entry.isStaleDraft || this.entryHasReviewLoop(entry))
+          : filtered;
+        const blocked = matches.filter((entry) => !entry.isStaleDraft && entry.urgency >= 3).length;
+        const activeTotal = group.key === 'action'
+          ? matches.filter((entry) => !entry.isStaleDraft || this.entryHasReviewLoop(entry)).length
+          : matches.length;
+        return {
+          ...group,
+          total: activeTotal,
+          filtered: filtered.length,
+          blocked,
+          staleCount: staleEntries.length,
+          entries: activeEntries,
+          activeEntries,
+          staleEntries,
+        };
       });
     },
     showWorkbenchQueue(key) {
       if (this.wb.queue !== key) {
         this.wb.tag = '';
         this.wb.selected = '';
+        this.wb.staleExpanded = false;
       }
       this.wb.queue = key;
       this.wb.section = 'queue';
@@ -911,6 +1014,54 @@ function workbench() {
     },
     get reviewLoopManagedCount() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
+    },
+    get reviewLoopNeedsAttentionCount() {
+      return Object.values(this.wb.reviewLoop.items || {}).filter((item) =>
+        item.enabled && (item.status === 'ci_failed' || item.status === 'ai_review_failed' || String(item.status || '').startsWith('paused_'))
+      ).length;
+    },
+    isReviewLoopConfigOpen(mr) {
+      const key = this.reviewLoopMrKey(mr);
+      return Boolean(key && this.wb.reviewLoop.configOpen[key]);
+    },
+    toggleReviewLoopConfig(mr) {
+      const key = this.reviewLoopMrKey(mr);
+      if (!key) return;
+      this.wb.reviewLoop.configOpen = {
+        ...this.wb.reviewLoop.configOpen,
+        [key]: !this.wb.reviewLoop.configOpen[key],
+      };
+    },
+    parseDiscussionSegments(raw) {
+      return parseDiscussionSegments(raw);
+    },
+    reviewLoopCoreCiLabel(item) {
+      const st = item?.diagnostics?.coreCi?.status;
+      if (st === 'success') return { text: '代码 CI 通过', tone: 'good', url: '' };
+      if (st === 'failed') return {
+        text: '代码 CI 失败' + (item.diagnostics.coreCi.failedJobName ? ` (${item.diagnostics.coreCi.failedJobName})` : ''),
+        tone: 'danger',
+        url: item.diagnostics.coreCi.failedJobUrl || '',
+      };
+      if (st === 'running') return { text: '代码 CI 运行中', tone: 'waiting', url: '' };
+      if (st === 'none' || !st) return { text: '代码 CI 未关联', tone: 'neutral', url: '' };
+      return { text: '代码 CI ' + st, tone: 'neutral', url: '' };
+    },
+    reviewLoopAiJobLabel(item) {
+      const ai = item?.diagnostics?.aiReviewJob;
+      if (!ai) return { text: 'AI 审查未核查', tone: 'neutral', url: '' };
+      if (ai.status === 'success') return { text: 'AI 审查完成', tone: 'good', url: ai.url || '' };
+      if (ai.status === 'failed' || ai.status === 'canceled') return { text: 'AI 审查任务失败', tone: 'attention', url: ai.url || '' };
+      if (ai.status === 'skipped_draft') return { text: 'AI 审查已跳过 (Draft)', tone: 'attention', url: ai.url || '' };
+      if (['running', 'pending', 'created'].includes(ai.status)) return { text: 'AI 审查运行中', tone: 'waiting', url: ai.url || '' };
+      if (ai.status === 'none') return { text: '未配置 AI 审查', tone: 'neutral', url: '' };
+      return { text: 'AI 审查 ' + ai.status, tone: 'neutral', url: ai.url || '' };
+    },
+    isAssigneeCurrentUser(assignee) {
+      if (!assignee || !this.user?.name) return false;
+      const a = String(assignee).trim();
+      const b = String(this.user.name).trim();
+      return a === b || a.includes(b) || b.includes(a);
     },
     reviewLoopRunnerChoice(mr) {
       const key = this.reviewLoopMrKey(mr);
@@ -1515,5 +1666,8 @@ function workbench() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity };
+  module.exports = {
+    workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
+    parseDiscussionSegments, STALE_DRAFT_DAYS,
+  };
 }

@@ -1406,13 +1406,13 @@
     <span class="dot-sep" :title="mrStatus?.available && mrStatus.openCount != null ? '含开放 MR ' + mrStatus.openCount + ' 条（全量）' + (mrStatus.truncated ? '及近期历史 100 条' : '及近期历史 MR') : ''">GitLab MR <span x-text="mrStatus && mrStatus.available ? mrStatus.count + ' 条' : '不可用'"></span></span>
     <span class="dot-sep m-hide">本地缓存 60s / MR 120s</span>
     <span class="dot-sep m-hide">每 5 分钟自动同步</span>
-    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1215.4</span>
+    <span class="dot-sep" title="构建版本，用于核对手机是否拿到最新页面">b1215.5</span>
   </footer>
 </div>
 
-<div class="wb-overlay" x-show="wb.reviewLoop.settingsOpen" x-cloak @click.self="wb.reviewLoop.settingsOpen = false">
+<div class="wb-overlay" x-show="wb.reviewLoop.settingsOpen" x-cloak @click.self="closeReviewLoopConsole()">
   <section class="wb-palette wb-copy wb-loop-modal" role="dialog" aria-modal="true" aria-label="AI Review Runner 控制台"
-           @keydown.escape.stop.prevent="wb.reviewLoop.settingsOpen = false" @keydown.tab="trapWorkbenchFocus($event)">
+           @keydown.escape.stop.prevent="closeReviewLoopConsole()" @keydown.tab="trapWorkbenchFocus($event)">
     <div class="wb-loop-head">
       <h3>AI Review Runner 控制台</h3>
       <button class="filter-chip" type="button" style="margin-left:auto" @click="loadReviewLoopState()">刷新状态</button>
@@ -1458,42 +1458,99 @@
       </details>
     </div>
 
-    <p class="wb-action-reason" x-show="wb.reviewLoop.tokenConfigured && !wb.reviewLoop.tokenInput">
-      服务端已启用 REVIEW_LOOP_TOKEN 鉴权，请填入同一密钥后再修改托管或控制 Runner。
-    </p>
-    <div class="wb-loop-field">
-      <label for="wb-loop-token">Review Loop Token</label>
-      <input id="wb-loop-token" type="password" autocomplete="off" placeholder="与 177 服务端及 Mac Runner 保持一致"
-             x-model="wb.reviewLoop.tokenInput">
-    </div>
-    <div class="wb-loop-field">
-      <label for="wb-loop-default-runner">默认执行器（新建托管时使用）</label>
-      <select id="wb-loop-default-runner" class="wb-loop-select" x-model="wb.reviewLoop.defaultRunnerChoice">
-        <option value="agy">agy（默认）</option>
-        <option value="claude">claude</option>
-      </select>
-    </div>
-    <div class="wb-loop-field">
-      <label for="wb-loop-model-agy">agy 默认模型</label>
-      <select id="wb-loop-model-agy" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.agy">
-        <option value="">使用 CLI 默认</option>
-        <template x-for="m in reviewLoopModelsFor('agy')" :key="m.id">
-          <option :value="m.id" x-text="m.label"></option>
+    <section class="wb-loop-list-wrap">
+      <div class="wb-loop-head">
+        <strong x-text="'已托管 MR 与进度（' + reviewLoopList.length + '）'"></strong>
+        <span class="wb-muted" x-show="reviewLoopList.length" style="font-size:11.5px">面板打开时每 5 秒自动刷新</span>
+      </div>
+      <p class="wb-muted" x-show="!reviewLoopList.length" style="font-size:12px">
+        当前还没有托管 MR。在任意开放 MR 卡片下方选择执行器与模型后点「开启托管」，即可在此处集中跟踪实时状态与进度。
+      </p>
+      <div class="wb-loop-list" x-show="reviewLoopList.length">
+        <template x-for="item in reviewLoopList" :key="item.key">
+          <article class="wb-loop-item">
+            <div class="wb-loop-item-head">
+              <a class="wb-link" :href="item.webUrl" target="_blank" rel="noreferrer"
+                 x-text="'!' + item.iid + ' ' + (item.title || item.sourceBranch || item.key)"></a>
+              <span class="wb-tag" :data-tone="reviewLoopStatusMeta(item).tone"
+                    x-text="reviewLoopStatusMeta(item).label"></span>
+              <span class="wb-muted mono" x-text="(item.round || 0) + '/' + (item.maxRounds || 3) + ' 轮'"></span>
+            </div>
+            <div class="wb-loop-runner-meta wb-muted">
+              <span x-text="item.sourceBranch || '分支未知'"></span>
+              <span x-text="item.runner + (item.model ? ' · ' + item.model : '')"></span>
+              <span x-show="item.lastCheckedAt" x-text="'检查于 ' + formatDateTime(item.lastCheckedAt)"></span>
+            </div>
+            <p class="wb-loop-reason wb-muted" x-show="item.lastReason" x-text="item.lastReason"></p>
+            <p class="wb-action-reason" x-show="item.lastError || wb.reviewLoop.itemErrors[item.key]"
+               x-text="wb.reviewLoop.itemErrors[item.key] || item.lastError"></p>
+            <details class="wb-loop-details" x-show="item.logTail">
+              <summary>查看执行日志</summary>
+              <pre class="wb-loop-log" x-text="item.logTail"></pre>
+            </details>
+            <div class="wb-actions">
+              <button class="filter-chip" type="button"
+                      :disabled="wb.reviewLoop.busy[item.key] || item.status === 'running'"
+                      @click="runReviewLoopKeyNow(item.key)">立即检查</button>
+              <button class="filter-chip" type="button"
+                      :class="{ active: item.enabled }"
+                      :disabled="wb.reviewLoop.busy[item.key]"
+                      @click="toggleReviewLoopItemEnabled(item)"
+                      x-text="item.enabled ? '暂停托管' : '恢复托管'"></button>
+              <button class="filter-chip" type="button"
+                      x-show="item.status !== 'running' && (item.round > 0 || String(item.status || '').startsWith('paused_') || item.status === 'ci_failed')"
+                      :disabled="wb.reviewLoop.busy[item.key]"
+                      @click="resetReviewLoopKey(item.key)">重置</button>
+              <button class="filter-chip danger" type="button"
+                      :disabled="wb.reviewLoop.busy[item.key] || item.status === 'running'"
+                      @click="removeReviewLoopItem(item.key)">移除</button>
+            </div>
+          </article>
         </template>
-      </select>
-    </div>
-    <div class="wb-loop-field">
-      <label for="wb-loop-model-claude">claude 默认模型</label>
-      <select id="wb-loop-model-claude" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.claude">
-        <option value="">使用 CLI 默认</option>
-        <template x-for="m in reviewLoopModelsFor('claude')" :key="m.id">
-          <option :value="m.id" x-text="m.label"></option>
-        </template>
-      </select>
-    </div>
+      </div>
+    </section>
+
+    <details class="wb-loop-settings" :open="!wb.reviewLoop.tokenInput || Boolean(wb.reviewLoop.error)">
+      <summary>Token 与默认模型设置</summary>
+      <p class="wb-action-reason" x-show="wb.reviewLoop.tokenConfigured && !wb.reviewLoop.tokenInput">
+        服务端已启用 REVIEW_LOOP_TOKEN 鉴权，请填入同一密钥后再修改托管或控制 Runner。
+      </p>
+      <div class="wb-loop-field">
+        <label for="wb-loop-token">Review Loop Token</label>
+        <input id="wb-loop-token" type="password" autocomplete="off" placeholder="与 177 服务端及 Mac Runner 保持一致"
+               x-model="wb.reviewLoop.tokenInput">
+      </div>
+      <div class="wb-loop-field">
+        <label for="wb-loop-default-runner">默认执行器（新建托管时使用）</label>
+        <select id="wb-loop-default-runner" class="wb-loop-select" x-model="wb.reviewLoop.defaultRunnerChoice">
+          <option value="agy">agy（默认）</option>
+          <option value="claude">claude</option>
+        </select>
+      </div>
+      <div class="wb-loop-field">
+        <label for="wb-loop-model-agy">agy 默认模型</label>
+        <select id="wb-loop-model-agy" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.agy">
+          <option value="">使用 CLI 默认</option>
+          <template x-for="m in reviewLoopModelsFor('agy')" :key="m.id">
+            <option :value="m.id" x-text="m.label"></option>
+          </template>
+        </select>
+      </div>
+      <div class="wb-loop-field">
+        <label for="wb-loop-model-claude">claude 默认模型</label>
+        <select id="wb-loop-model-claude" class="wb-loop-select" x-model="wb.reviewLoop.defaultModels.claude">
+          <option value="">使用 CLI 默认</option>
+          <template x-for="m in reviewLoopModelsFor('claude')" :key="m.id">
+            <option :value="m.id" x-text="m.label"></option>
+          </template>
+        </select>
+      </div>
+      <div class="wb-actions">
+        <button class="filter-chip active" type="button" @click="saveReviewLoopSettings()">保存设置</button>
+      </div>
+    </details>
     <div class="wb-actions">
-      <button class="filter-chip active" type="button" @click="saveReviewLoopSettings()">保存设置</button>
-      <button class="filter-chip" type="button" @click="wb.reviewLoop.settingsOpen = false">关闭</button>
+      <button class="filter-chip" type="button" @click="closeReviewLoopConsole()">关闭</button>
     </div>
   </section>
 </div>

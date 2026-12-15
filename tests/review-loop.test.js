@@ -580,6 +580,20 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
     });
     assert.equal(delPrefixed.statusCode, 200);
     assert.equal(delPrefixed.body.state.items['23!40907'], undefined);
+
+    // 验证 asyncEvaluate: true 立即返回 watching，且后台评估完成后更新为 queued
+    const asyncWatch = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, asyncEvaluate: true },
+    });
+    assert.equal(asyncWatch.statusCode, 200);
+    assert.equal(asyncWatch.body.item.status, 'watching');
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const afterAsync = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(afterAsync.body.items['23!40907'].status, 'queued');
   } finally {
     h.cleanup();
   }

@@ -465,8 +465,33 @@ button.wb-tag[aria-pressed="true"] { background: var(--tag-bg, var(--accent-soft
   white-space: pre-wrap;
   word-break: break-word;
 }
-.wb-loop-modal { display: grid; gap: 12px; }
+.wb-loop-modal { width: min(760px, 100%); display: grid; gap: 12px; }
 .wb-loop-modal h3 { margin: 0; font-size: 16px; }
+.wb-loop-list-wrap { display: grid; gap: 8px; }
+.wb-loop-list {
+  display: grid;
+  gap: 8px;
+  max-height: 280px;
+  overflow: auto;
+}
+.wb-loop-item {
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg);
+  display: grid;
+  gap: 6px;
+}
+.wb-loop-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.wb-loop-settings {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg);
+  display: grid;
+  gap: 10px;
+}
+.wb-loop-settings summary { cursor: pointer; font-size: 12.5px; color: var(--dim); font-weight: 500; }
 .wb-loop-field { display: grid; gap: 5px; font-size: 12px; color: var(--dim); }
 .wb-loop-field input {
   width: 100%;

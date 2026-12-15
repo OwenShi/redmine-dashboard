@@ -608,11 +608,23 @@ function createReviewLoopApi(deps = {}) {
       saveState();
 
       if (entry.enabled && entry.status !== 'running' && body.skipEvaluate !== true) {
-        try {
-          await evaluateManagedMr(entry);
-        } catch (err) {
-          entry.lastError = err.message;
+        if (body.asyncEvaluate === true) {
+          entry.status = 'watching';
+          entry.lastError = '';
+          entry.lastReason = '已开启托管，正在检查 CI 与讨论状态…';
           saveState();
+          Promise.resolve().then(() => evaluateManagedMr(entry)).catch((err) => {
+            entry.lastError = err.message;
+            entry.updatedAt = new Date(now()).toISOString();
+            saveState();
+          });
+        } else {
+          try {
+            await evaluateManagedMr(entry);
+          } catch (err) {
+            entry.lastError = err.message;
+            saveState();
+          }
         }
       }
       return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });

@@ -38,6 +38,21 @@ const REVIEW_LOOP_STATUS_META = {
 };
 const STALE_DRAFT_DAYS = 14;
 
+// 自动收敛轮询合并：响应里某条暂时缺 issue（缓存过期/上游抖动）时沿用上次的工单主题，
+// 避免左栏标题先从工单主题回退成 MR 标题、下个周期再切回来造成闪烁。
+function mergeReviewLoopItems(previousItems, nextItems) {
+  const previous = previousItems || {};
+  const merged = {};
+  for (const [key, item] of Object.entries(nextItems || {})) {
+    if (item && !item.issue && previous[key] && previous[key].issue) {
+      merged[key] = { ...item, issue: previous[key].issue };
+    } else {
+      merged[key] = item;
+    }
+  }
+  return merged;
+}
+
 function detailFromReason(raw, fallback) {
   const text = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!text) return fallback || '';
@@ -374,7 +389,7 @@ function workbench() {
       state: readWorkbenchState(), config: null, mine: [], recent: [], items: {}, failures: {},
       roleMrs: [], commitMrs: [], commitBusy: false, commitAutoTried: false, commitInfo: '',
       entries: [], visible: [], active: null,
-      loading: false, fetchedAt: '', error: '', notice: '', autoNotice: '', failedSources: [], remaining: 0,
+      loading: false, initialReady: false, fetchedAt: '', error: '', notice: '', autoNotice: '', failedSources: [], remaining: 0,
       scope: 'all', project: '', version: '', role: '', search: '',
       sort: (typeof localStorage !== 'undefined' && localStorage.getItem('rb_wb_sort')) || 'urgency',
       viewId: '', viewName: '', saveViewOpen: false,
@@ -562,6 +577,8 @@ function workbench() {
       } finally {
         wb.remaining = 0;
         wb.loading = false;
+        wb.initialReady = true;
+        this.updateWorkbenchProjection();
         this.$nextTick(() => {
           this.autoLoadActiveDiscussions();
           this.maybeAutoScanWorkbenchCommits();
@@ -740,6 +757,8 @@ function workbench() {
 
     updateWorkbenchProjection() {
       const wb = this.wb;
+      // 首屏正在拉取核心数据源时先不投影：避免 MR 列表先到、工单列表后到导致先渲染 MR 标题行再换成工单主题
+      if (wb.loading && !wb.initialReady) return;
       const entries = this.wbSortEntries(this.buildWorkbenchEntries());
       const query = wb.search.trim().toLowerCase().replace(/^#(?=\d)/, '');
       const visible = entries.filter((entry) => {
@@ -1108,7 +1127,7 @@ function workbench() {
       rl.defaultMaxRounds = Number(data.defaultMaxRounds) || rl.defaultMaxRounds || 5;
       rl.aiUser = data.aiUser || 'code-ai';
       rl.runner = data.runner || null;
-      rl.items = data.items || {};
+      rl.items = mergeReviewLoopItems(rl.items, data.items);
       rl.error = '';
       if (rl.selectedKey && !rl.items[rl.selectedKey]) rl.selectedKey = '';
       if (!rl.defaultRunnerChoice) rl.defaultRunnerChoice = rl.defaultRunner;
@@ -2231,6 +2250,6 @@ function workbench() {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
-    parseDiscussionSegments, STALE_DRAFT_DAYS,
+    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems,
   };
 }

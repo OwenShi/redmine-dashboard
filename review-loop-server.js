@@ -212,6 +212,7 @@ function createReviewLoopApi(deps = {}) {
     aiUser = (process.env.REVIEW_LOOP_AI_USER || 'code-ai').trim() || 'code-ai',
     pollMs = Math.max(15_000, parseInt(process.env.REVIEW_LOOP_POLL_MS || '120000', 10) || 120_000),
     jobTimeoutMs = Math.max(60_000, parseInt(process.env.REVIEW_LOOP_JOB_TIMEOUT_MS || String(35 * 60_000), 10) || 35 * 60_000),
+    issueCacheTtl = Number(process.env.REVIEW_LOOP_ISSUE_TTL_MS) || 60_000,
     now = () => Date.now(),
   } = deps;
 
@@ -222,17 +223,59 @@ function createReviewLoopApi(deps = {}) {
   const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 5);
   const issueCache = new Map();
   const issueInFlight = new Map();
-  const ISSUE_CACHE_TTL = 60_000;
+  const ISSUE_CACHE_TTL = Math.max(20, Number(issueCacheTtl) || 60_000);
+
+  function rememberIssueOnItems(id, summary) {
+    if (!summary) return;
+    let changed = false;
+    for (const item of Object.values(state.items)) {
+      if (!item || !issueIdsFromEntry(item).includes(id)) continue;
+      const prev = item.issue;
+      if (prev && prev.id === summary.id && prev.subject === summary.subject
+        && prev.status === summary.status && prev.is_closed === summary.is_closed) continue;
+      item.issue = summary;
+      changed = true;
+    }
+    if (changed) {
+      // 持久化失败（磁盘只读/空间等）不影响本轮响应，下次拉取再存
+      try {
+        saveState();
+      } catch (err) {
+        console.error('[review-loop] 保存工单摘要失败: ' + err.message);
+      }
+    }
+  }
 
   function fetchIssueSummary(id) {
     if (typeof redmineGetIssueSummary !== 'function') return;
     const hit = issueCache.get(id);
-    if (hit && Date.now() - hit.at < ISSUE_CACHE_TTL) return;
+    if (hit && now() - hit.at < ISSUE_CACHE_TTL) return;
     if (issueInFlight.has(id)) return;
     const request = Promise.resolve()
       .then(() => redmineGetIssueSummary(id))
-      .then((summary) => { issueCache.set(id, { at: Date.now(), value: summary || null }); return summary || null; })
-      .catch(() => { issueCache.set(id, { at: Date.now(), value: null }); return null; })
+      .then((summary) => {
+        const prev = issueCache.get(id);
+        if (summary) {
+          issueCache.set(id, { at: now(), value: summary });
+          // 存一份到 state：服务重启后即使缓存已清空，首屏也能直接带上工单主题，不会先闪英文 MR 标题
+          rememberIssueOnItems(id, summary);
+          return summary;
+        }
+        // 上游返回空：保留旧值并 15s 后重试；没有旧值则记空并尽快重试，避免反复打满上游
+        issueCache.set(id, {
+          at: now() - ISSUE_CACHE_TTL + 15_000,
+          value: prev && prev.value ? prev.value : null,
+        });
+        return prev && prev.value ? prev.value : null;
+      })
+      .catch(() => {
+        const prev = issueCache.get(id);
+        issueCache.set(id, {
+          at: now() - ISSUE_CACHE_TTL + 15_000,
+          value: prev && prev.value ? prev.value : null,
+        });
+        return prev && prev.value ? prev.value : null;
+      })
       .finally(() => issueInFlight.delete(id));
     issueInFlight.set(id, request);
     if (issueCache.size > 500) issueCache.delete(issueCache.keys().next().value);
@@ -241,20 +284,53 @@ function createReviewLoopApi(deps = {}) {
   function issueCleanupForEntry(item) {
     const ids = issueIdsFromEntry(item);
     if (!ids.length) return null;
+    let stale = null;
     for (const id of ids) {
       const hit = issueCache.get(id);
-      if (hit && Date.now() - hit.at < ISSUE_CACHE_TTL) {
+      if (hit && now() - hit.at < ISSUE_CACHE_TTL) {
         if (hit.value) return { ...hit.value };
         continue;
       }
+      // 缓存过期：先用旧值顶着（避免 state 里 issue 短暂缺失，前端标题回退成 MR 标题闪一下），同时后台刷新
+      if (hit && hit.value && !stale) stale = hit.value;
       fetchIssueSummary(id);
     }
-    return null;
+    return stale ? { ...stale } : null;
   }
 
   function warmIssueCache() {
     for (const item of Object.values(state.items)) {
       for (const id of issueIdsFromEntry(item)) fetchIssueSummary(id);
+    }
+  }
+
+  async function warmIssueCacheAndWait(waitMs = 1500) {
+    // 只对“从未取到过”的工单等结果（如服务刚重启）；已有旧值（哪怕过期）直接返回，后台刷新即可
+    const missing = [];
+    const seen = new Set();
+    for (const item of Object.values(state.items)) {
+      for (const id of issueIdsFromEntry(item)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const hit = issueCache.get(id);
+        if (hit) continue;
+        missing.push(id);
+      }
+    }
+    for (const id of seen) fetchIssueSummary(id);
+    const pending = missing.map((id) => issueInFlight.get(id)).filter(Boolean);
+    if (!pending.length) return;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -867,7 +943,8 @@ function createReviewLoopApi(deps = {}) {
 
     const pathname = url.pathname;
     if (req.method === 'GET' && pathname === '/api/review-loop/state') {
-      warmIssueCache();
+      // 冷启动时短等工单摘要（上限 1.5s）：让首屏直接返回中文工单主题，不先显示 MR 英文标题再切换
+      await warmIssueCacheAndWait(1500);
       const stateData = buildPublicState(access);
       if (typeof res.writeHead === 'function') {
         const payload = JSON.stringify(stateData);

@@ -114,6 +114,7 @@
   <a class="sub" href="#batch14">6.10 轮数上限与卡死状态修复</a>
   <a class="sub" href="#batch15">6.11 元信息胶囊化（分支 / 版本 / 状态）</a>
   <a class="sub" href="#batch16">6.12 自动收敛左栏信息层级</a>
+  <a class="sub" href="#batch17">6.13 修复标题闪烁（先英文再中文）</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -676,6 +677,14 @@
 <li><strong>已收敛弱化</strong>：<code>.is-done</code> 行标题降为常规字重与次要色，让待处理项更显眼；左栏宽 302 → 352px。</li>
 </ul>
 <p>验证：本地与线上 177（b1216.16）8 条均正确排布，1600 / 1440 无横向溢出、0 pageerror；单测 29/29。部署：177 备份 <code>C:\\redmine-dashboard\\deploy-backup-20261217-1320</code> → scp 3 文件 → 计划任务重启（PID 55612）。截图 <code>assets/p0g-loop-list.png</code>。</p>
+
+<h2 id="batch17">6.13 修复标题闪烁：先英文 MR 标题再跳中文工单主题（2026-12-17 傍晚，b1216.17）</h2>
+<p>反馈“每次都是先匹配 MR 标题再匹配 issue 名称，会闪一下（工作台与自动收敛）”，定位到三处根因并修复：</p>
+<ul>
+<li><strong>自动收敛 state 的 issue 摘要 60 秒后消失</strong>：缓存过期时 <code>issueCleanupForEntry</code> 只排后台刷新、本次响应不含 <code>issue</code>，前端 <code>item.issue?.subject || item.title</code> 回退成 MR 英文标题，下一周期又切回中文主题。修复：过期先沿用旧值并后台刷新；取到新摘要时写回 <code>state.items[].issue</code> 持久化（重启后首个响应即带主题）；冷启动无值最多等 1.5 秒补齐；前端 <code>mergeReviewLoopItems</code> 在响应缺 <code>issue</code> 时保留上次结果。线上 80 秒轮询观察 8 行标题 0 次变化（修复前每 5 秒在中文主题 / 英文 MR 标题间来回切）。</li>
+<li><strong>工作台首屏两次投影</strong>：<code>refreshWorkbench</code> 先等 <code>/api/mrs</code> 到就 <code>updateWorkbenchProjection</code>，此时只有 MR 列表 → 渲染 MR 标题行；<code>/api/recent</code> / <code>/api/overview</code> 随后到 → 同一行换成工单中文主题。修复：<code>wb.initialReady</code> 之前不投影（<code>x-effect</code> 触发也被拦下），核心数据取齐后在 <code>finally</code> 统一投影一次；加载中显示「正在同步事项…」。慢网络模拟（recent 2.5s / overview 3.5s 延迟）下标题快照仅 1 次、直接是中文工单主题。</li>
+</ul>
+<p>验证：单测 32/32（新增缓存过期沿用旧值 + 持久化跨重启 + 前端合并保留 issue 3 个用例）；线上 177（b1216.17）1600 宽度 0 横向溢出、0 pageerror。部署：备份 <code>C:\\redmine-dashboard\\deploy-backup-20261217-1505</code> → scp <code>index.html / review-loop-server.js / workbench.js / tests</code> → 计划任务重启（PID 58660）。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

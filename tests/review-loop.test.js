@@ -25,7 +25,7 @@ const {
   summarizeDirtyEntries,
   gitDirtyStatus,
 } = require('../review-loop-runner');
-const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS } = require('../workbench');
+const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -46,7 +46,14 @@ function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:778
 function createHarness(overrides = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-test-'));
   const stateFile = path.join(tmpDir, 'state.json');
-  const { gitlabPut: putOverride, redmineGetIssueSummary: issueSummaryOverride, ...stateOverrides } = overrides;
+  const {
+    gitlabPut: putOverride,
+    redmineGetIssueSummary: issueSummaryOverride,
+    now: nowOverride,
+    issueCacheTtl: issueCacheTtlOverride,
+    defaultMaxRounds: defaultMaxRoundsOverride,
+    ...stateOverrides
+  } = overrides;
   const mockState = {
     user: { id: 10, username: 'wenjun' },
     mr: {
@@ -105,7 +112,9 @@ function createHarness(overrides = {}) {
     gitlabGet,
     gitlabGetPages,
     redmineGetIssueSummary: issueSummaryOverride || (async () => null),
-    defaultMaxRounds: overrides.defaultMaxRounds,
+    defaultMaxRounds: defaultMaxRoundsOverride,
+    now: nowOverride,
+    issueCacheTtl: issueCacheTtlOverride,
     gitlabPut: async (endpoint, body) => {
       if (typeof putOverride === 'function') return putOverride(endpoint, body);
       throw new Error('Unexpected PUT: ' + endpoint);
@@ -1657,6 +1666,99 @@ test('自动收敛 state 补关联 issue 名称与状态（有缓存、不阻塞
   } finally {
     h.cleanup();
   }
+});
+
+test('state 缓存过期时先用旧 issue 顶着并后台刷新，不出现标题回退', async () => {
+  let tick = 1000;
+  let calls = 0;
+  const h = createHarness({
+    now: () => tick,
+    issueCacheTtl: 1000,
+    redmineGetIssueSummary: async (id) => {
+      calls += 1;
+      return { id, subject: '示例工单 ' + id, status: 'Testable', is_closed: false, tracker: 'Task', url: 'https://redmine.example/issues/' + id };
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, asyncEvaluate: true },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // 冷启动：首次请求触发热加载（无旧值）
+    await h.call({ urlPath: '/api/review-loop/state' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const warm = await h.call({ urlPath: '/api/review-loop/state' });
+    assert.equal(warm.body.items['23!40907'].issue.subject, '示例工单 165000');
+    const warmCalls = calls;
+    // 时钟推进到过期之后：本次仍返回旧 issue（不缺失），同时排后台刷新
+    tick += 5000;
+    const stale = await h.call({ urlPath: '/api/review-loop/state' });
+    assert.equal(stale.body.items['23!40907'].issue.subject, '示例工单 165000');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(calls > warmCalls, '过期后应触发后台刷新');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('关联 issue 持久化到 state：服务重启后首屏仍直接带工单主题，不等上游', async () => {
+  const h = createHarness({
+    redmineGetIssueSummary: async (id) => ({ id, subject: '持久化的主题 ' + id, status: 'Testable', is_closed: false, tracker: 'Task', url: 'u' }),
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, asyncEvaluate: true },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await h.call({ urlPath: '/api/review-loop/state' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const saved = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
+    assert.equal(saved.items['23!40907'].issue.subject, '持久化的主题 165000');
+    // 模拟服务重启：新实例内存缓存为空，上游也暂时不可用
+    let upstreamCalls = 0;
+    const api2 = createReviewLoopApi({
+      gitlabAvailable: true,
+      stateFile: h.stateFile,
+      token: 'secret-token',
+      allowedHosts: new Set(['172.16.3.177:7788']),
+      gitlabGet: h.gitlabGet,
+      gitlabGetPages: h.gitlabGetPages,
+      redmineGetIssueSummary: async () => { upstreamCalls += 1; throw new Error('upstream down'); },
+      sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
+    });
+    const res = {};
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    assert.equal(res.body.items['23!40907'].issue.subject, '持久化的主题 165000');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('mergeReviewLoopItems 保留旧 issue：轮询响应暂时缺 issue 时不回退为 MR 标题', () => {
+  const prev = {
+    '7!41046': { key: '7!41046', iid: 41046, title: 'Fix #165959', sourceBranch: 'hotfix/bug-165959', issue: { id: '165959', subject: '【Proxmox】主题', status: 'Mergeable' } },
+  };
+  const merged = mergeReviewLoopItems(prev, {
+    '7!41046': { key: '7!41046', iid: 41046, title: 'Fix #165959', sourceBranch: 'hotfix/bug-165959', status: 'waiting_ci' },
+  });
+  assert.equal(merged['7!41046'].issue.subject, '【Proxmox】主题');
+  assert.equal(merged['7!41046'].status, 'waiting_ci');
+  // 新响应带新 issue 时覆盖旧值
+  const updated = mergeReviewLoopItems(merged, {
+    '7!41046': { key: '7!41046', iid: 41046, title: 'Fix #165959', issue: { id: '165959', subject: '新主题', status: 'Resolved' } },
+  });
+  assert.equal(updated['7!41046'].issue.subject, '新主题');
+  // 首次加载无旧值时不凭空造 issue
+  const cold = mergeReviewLoopItems({}, { '7!41046': { key: '7!41046', iid: 41046, title: 'Fix #165959' } });
+  assert.equal(cold['7!41046'].issue, undefined);
 });
 
 test('工作台标签与逾期口径：不再生成 overdue 标签，标签文案带 Draft 前缀', () => {

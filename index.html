@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.16</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.17</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -351,6 +351,7 @@
                   </template>
                 </div>
                 <div class="wb-list" role="listbox" :aria-label="group.label">
+                  <p class="wb-muted wb-queue-empty" x-show="wb.loading && !wb.initialReady">正在同步事项…</p>
                   <p class="wb-muted wb-queue-empty" x-show="!group.activeEntries.length && !group.staleEntries.length && !wb.loading"
                      x-text="wb.tags.length ? '所选标签下没有事项' : wb.search.trim() ? '当前搜索没有匹配事项' : group.empty"></p>
                   <template x-for="entry in group.activeEntries" :key="entry.key">

@@ -1133,3 +1133,77 @@ a.wb-fact:hover { text-decoration: underline; }
 .wb-confirm { width: min(420px, calc(100vw - 32px)); padding: 18px 20px; display: grid; gap: 14px; }
 .wb-confirm p { font-size: 13px; line-height: 1.6; color: var(--text); }
 .wb-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ── 元信息胶囊：状态 / 版本 / 分支，从灰字改为可扫读的 chip ── */
+.wb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--c, var(--line)) 42%, var(--line-soft));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c, transparent) 11%, transparent);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.wb-status-pill[data-tone="good"] { --c: var(--st-verified); color: var(--st-verified); }
+.wb-status-pill[data-tone="waiting"] { --c: var(--teal); color: var(--teal); }
+.wb-status-pill[data-tone="attention"] { --c: var(--pri-high); color: var(--pri-high); }
+.wb-status-pill[data-tone="danger"] { --c: var(--bad); color: var(--bad); }
+.wb-note-chip, .wb-version-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 190px;
+  padding: 1px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-version-chip { color: var(--text); background: var(--surface-3); border-color: var(--line); font-family: var(--mono); font-size: 12px; }
+.wb-branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.wb-branch-chip .ic { width: 11px; height: 11px; color: var(--mute); flex-shrink: 0; }
+.wb-branch-chip > span, .wb-branch-chip code {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 12px; color: var(--dim); background: transparent; border: 0; padding: 0;
+}
+.wb-branch-target { color: var(--mute) !important; }
+.wb-detail-subline { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 5px; }
+.wb-detail-subline .wb-version-chip { max-width: 320px; }
+.wb-branch-pill .wb-branch-chip { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; }
+.wb-mr-branch { display: flex; flex-wrap: wrap; gap: 5px; }
+.lp-hero-pill {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  padding: 1px 7px; border: 1px solid var(--line-soft); border-radius: 999px;
+  background: var(--surface-2); color: var(--dim); font-size: 12px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lp-hero-pill[data-tone="good"] { color: var(--st-verified); }
+.lp-hero-pill[data-tone="waiting"] { color: var(--teal); }
+.lp-hero-pill[data-tone="attention"] { color: var(--pri-high); }
+.lp-hero-pill[data-tone="danger"] { color: var(--bad); }
+.lp-issue-no { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--accent-strong); font-size: 12px; line-height: 1.5; }
+.lp-detail-meta { align-items: center; }
+.lp-row-meta { flex-wrap: wrap; gap: 5px; }

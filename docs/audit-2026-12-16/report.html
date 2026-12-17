@@ -112,6 +112,7 @@
   <a class="sub" href="#p0collapse">6.8 看板折叠列横排胶囊</a>
   <a class="sub" href="#batch123">6.9 三批优化落地（b1216.13）</a>
   <a class="sub" href="#batch14">6.10 轮数上限与卡死状态修复</a>
+  <a class="sub" href="#batch15">6.11 元信息胶囊化（分支 / 版本 / 状态）</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -653,6 +654,17 @@
 <li><strong>!41046 假“已处理过”</strong>：根因是 claim 认领任务时服务端就写入 <code>lastDispatchedSha = headSha</code>，但 Runner 预检 <code>dirty_worktree</code> 直接暂停、AI 未介入；恢复后巡检看到同 SHA 即判「当前提交已处理过」停在 <code>waiting_review</code>（round 0，与轮数上限无关）。修复：认领时不再写该标记，只有真正有结果的执行（pushed/rebutted/converged 等）才记录；<code>dirty/no/stale worktree</code> 预检暂停不写；加载旧状态时若 round=0 且最近一次是预检暂停则清零误写标记，使 <code>立即检查</code>/巡检可重新排队。</li>
 </ul>
 <p>验证：单测 29/29（新增预检暂停后重试、旧状态恢复、轮数配置、旧项迁移 4 个用例）；线上 177（b1216.14）<code>defaultMaxRounds=5</code>，8 个托管项均显示 n/5，<code>!41046</code> 已从 <code>waiting_review/已处理过</code> 恢复为 <code>paused_no_worktree</code>（<code>lastDispatchedSha</code> 为空，等待「准备 worktree」继续）；0 pageerror。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1255</code> → scp → 计划任务 <code>redmine-board</code> 重启（PID 57624）。</p>
+
+<h2 id="batch15">6.11 元信息胶囊化：分支 / 版本 / issue 状态（2026-12-17 下午，b1216.15）</h2>
+<p>反馈「分支名、版本、issue 状态只用文字看不出来」后统一为 chip：</p>
+<ul>
+<li><strong>issue 状态</strong>：新增 <code>.wb-status-pill</code>（状态圆点 + 柔和语义色文字 + 1px 同色 42% 边框 + 11% 同色底），按 Testable/Mergeable/Verified 等 good、On Hold attention、进行中 waiting、异常 danger 着色；工作台行与详情、抽屉、自动收敛行与详情一致。</li>
+<li><strong>项目 / 版本</strong>：<code>.wb-note-chip</code> 项目中性 chip、<code>.wb-version-chip</code> 高对比等宽版本 chip（surface-3 + 边框）。</li>
+<li><strong>分支</strong>：<code>.wb-branch-chip</code>（MR 图标 + 等宽分支名 + 可选 <code>→ 目标分支</code>），工作台行右侧合并多条源分支为「首个 +N」，详情/抽屉/自动收敛列表与详情、MR 卡片统一；issue 分支用同一个 chip 取代旧 <code>.wb-branch-pill</code> 纯文本。</li>
+<li><strong>自动收敛列表</strong>：每条对账信息拆成「!MR + 状态胶囊」「标题」「#issue 编号 chip + 状态胶囊 + 主题」「分支 chip」。</li>
+<li><strong>看板表格</strong>：行首 <code>#编号</code> 由普通链接改为 chip；主题列补充项目 chip。</li>
+</ul>
+<p>验证：1600 / 1440 无横向溢出、0 pageerror；工作台行 19 条状态胶囊/版本 chip/分支 chip 正常，自动收敛 8 行三件套齐全，看板 50 组 146 行无溢出；单测 29/29。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1315</code> → scp 4 文件 → 计划任务 <code>redmine-board</code> 重启（PID 59096），线上 <code>b1216.15</code>。截图 <code>assets/p0f-{workbench,loop,board}.png</code>。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

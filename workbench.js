@@ -1189,7 +1189,11 @@ function workbench() {
     reviewLoopIssueLabel(item) {
       const issue = item?.issue;
       if (!issue || !issue.id) return '';
-      return '#' + issue.id + ' · ' + (issue.status || '状态未知');
+      return '#' + issue.id;
+    },
+    reviewLoopIssueStatus(item) {
+      const issue = item?.issue;
+      return issue ? (issue.status || '状态未知') : '';
     },
     reviewLoopIssueTone(item) {
       const issue = item?.issue;
@@ -1198,6 +1202,22 @@ function workbench() {
       if (/on[\s_-]?hold/i.test(String(issue.status || ''))) return 'attention';
       if (/^(testable|resolved|verified|mergeable|closed|released)$/i.test(String(issue.status || ''))) return 'good';
       return 'waiting';
+    },
+    // 工作台条目：issue 状态 tone 与分支（多条 MR 时取唯一或首条，全部相同时合并）
+    wbEntryStatusTone(entry) {
+      if (!entry || !entry.issue) return 'neutral';
+      return this.reviewLoopIssueTone({ issue: entry.issue });
+    },
+    wbEntryBranch(entry) {
+      if (!entry) return '';
+      const branches = [...new Set([entry.issue?.branch, ...(entry.mrs || []).map((mr) => mr.source_branch)].filter(Boolean))];
+      if (!branches.length) return '';
+      return branches.length > 1 ? branches[0] + ' +' + (branches.length - 1) : branches[0];
+    },
+    wbEntryTargetBranch(entry) {
+      if (!entry) return '';
+      const targets = [...new Set((entry.mrs || []).map((mr) => mr.target_branch).filter(Boolean))];
+      return targets.length === 1 ? targets[0] : '';
     },
     reviewLoopNeedsWorktreeSync(item) {
       if (!item) return false;

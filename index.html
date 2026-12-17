@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.14</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.15</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -363,9 +363,23 @@
                         <span class="wb-row-time" x-show="entry.updated" x-text="formatDate(entry.updated)"></span>
                       </span>
                       <span class="wb-row-meta">
-                        <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
-                          <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
+                        <span class="wb-row-reference">
+                          <span class="wb-ref" x-text="entry.label"></span>
+                          <span class="wb-status-pill" x-show="entry.issue && entry.status"
+                                :data-tone="wbEntryStatusTone(entry)">
+                            <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                            <span x-text="entry.status"></span>
+                          </span>
+                          <span class="wb-note-chip" x-show="entry.project" x-text="entry.project" :title="entry.project"></span>
+                          <span class="wb-version-chip" x-show="entry.version" x-text="entry.version" :title="entry.version"></span>
+                        </span>
                         <span class="wb-row-tags">
+                          <template x-if="wbEntryBranch(entry)">
+                            <span class="wb-branch-chip" :title="entry.mrs.map(mr => mr.source_branch).filter(Boolean).join('、')">
+                              <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                              <span x-text="wbEntryBranch(entry)"></span>
+                            </span>
+                          </template>
                           <span class="wb-role-label" x-show="entry.roles.some(role => role !== 'author')"
                                 x-text="wbRoleLabels[entry.roles.find(role => role !== 'author')]"
                                 :title="entry.roles.map(role => wbRoleLabels[role]).join('、')"></span>
@@ -398,9 +412,23 @@
                             <span class="wb-row-time" x-show="entry.updated" x-text="formatDate(entry.updated)"></span>
                           </span>
                           <span class="wb-row-meta">
-                            <span class="wb-row-reference"><span class="wb-ref" x-text="entry.label"></span>
-                              <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
+                            <span class="wb-row-reference">
+                              <span class="wb-ref" x-text="entry.label"></span>
+                              <span class="wb-status-pill" x-show="entry.issue && entry.status"
+                                    :data-tone="wbEntryStatusTone(entry)">
+                                <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                                <span x-text="entry.status"></span>
+                              </span>
+                              <span class="wb-note-chip" x-show="entry.project" x-text="entry.project" :title="entry.project"></span>
+                              <span class="wb-version-chip" x-show="entry.version" x-text="entry.version" :title="entry.version"></span>
+                            </span>
                             <span class="wb-row-tags">
+                              <template x-if="wbEntryBranch(entry)">
+                                <span class="wb-branch-chip">
+                                  <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                                  <span x-text="wbEntryBranch(entry)"></span>
+                                </span>
+                              </template>
                               <template x-if="workbenchRowTag(entry)">
                                 <span class="wb-row-tag">
                                   <span class="wb-tone-dot" :data-tone="workbenchRowTag(entry).tone" aria-hidden="true"></span>
@@ -424,7 +452,14 @@
                 <div class="wb-detail-bar">
                   <div class="wb-detail-reference">
                     <span class="wb-ref" x-text="entry.label"></span>
-                    <span class="wb-tag" x-show="entry.status" x-text="entry.issue ? entry.status : mrLabel(entry.mrs[0])"></span>
+                    <span class="wb-status-pill" x-show="entry.issue && entry.status"
+                          :data-tone="wbEntryStatusTone(entry)">
+                      <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                      <span x-text="entry.status"></span>
+                    </span>
+                    <span class="wb-tag" x-show="entry.mrs[0] && !entry.issue" x-text="mrLabel(entry.mrs[0])"></span>
+                    <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
+                    <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
                   </div>
                   <div class="wb-actions">
                     <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
@@ -436,10 +471,17 @@
                 <div class="wb-detail-scroll">
                   <header class="wb-detail-head">
                     <h3 x-text="entry.title"></h3>
-                    <p class="wb-muted" x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></p>
+                    <p class="wb-detail-subline" x-show="entry.project || entry.version">
+                      <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
+                      <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
+                    </p>
                     <template x-if="entry.issue">
                       <div class="wb-meta-bundle">
                         <div class="wb-meta-strip">
+                          <span class="wb-status-pill" x-show="entry.issue.status" :data-tone="wbEntryStatusTone(entry)">
+                            <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                            <span x-text="entry.issue.status"></span>
+                          </span>
                           <span class="tracker-tag" x-show="entry.issue.tracker" :class="trackerClass(entry.issue.tracker)">
                             <svg class="ic"><use :href="trackerIcon(entry.issue.tracker)"/></svg>
                             <span x-text="entry.issue.tracker"></span>
@@ -455,9 +497,13 @@
                           <span class="wb-meta-chip wb-muted" x-show="entry.issue.assignee && !isAssigneeCurrentUser(entry.issue.assignee)"
                                 x-text="'指派 ' + entry.issue.assignee"></span>
                         </div>
-                        <div class="wb-branch-pill" x-show="entry.issue.branch">
-                          <code x-text="entry.issue.branch"></code>
-                          <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue.branch)">复制分支</button>
+                        <div class="wb-branch-pill" x-show="wbEntryBranch(entry)">
+                          <span class="wb-branch-chip">
+                            <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                            <code x-text="wbEntryBranch(entry)"></code>
+                            <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
+                          </span>
+                          <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue?.branch || entry.mrs[0]?.source_branch || '')">复制分支</button>
                         </div>
                       </div>
                     </template>
@@ -515,7 +561,13 @@
                                 x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"
                                 :title="(mr.assignees || []).join('、')"></span>
                         </div>
-                        <p class="wb-mr-branch mono" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
+                        <p class="wb-mr-branch">
+                          <span class="wb-branch-chip" x-show="mr.source_branch || mr.target_branch">
+                            <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                            <span class="mono" x-text="mr.source_branch || ''"></span>
+                            <span class="wb-branch-target mono" x-show="mr.target_branch" x-text="'→ ' + (mr.target_branch || '')"></span>
+                          </span>
+                        </p>
                         <div class="wb-loop-bar" x-show="mr.state === 'opened'">
                           <template x-if="!reviewLoopItem(mr)">
                             <div class="wb-loop-compact">
@@ -850,17 +902,25 @@
                       @click="wb.reviewLoop.selectedKey = item.key">
                 <span class="lp-row-head">
                   <span class="lp-row-id mono" x-text="'!' + item.iid"></span>
-                  <span class="lp-row-state" :data-tone="reviewLoopHero(item).tone" x-text="reviewLoopHero(item).title"></span>
+                  <span class="lp-hero-pill" :data-tone="reviewLoopHero(item).tone">
+                    <span class="lp-state-dot" :data-tone="reviewLoopHero(item).tone" aria-hidden="true"></span>
+                    <span x-text="reviewLoopHero(item).title"></span>
+                  </span>
                 </span>
                 <span class="lp-row-title" x-text="item.title || item.sourceBranch || item.key"></span>
                 <span class="lp-row-issue" x-show="item.issue">
-                  <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
-                  <span x-text="reviewLoopIssueLabel(item)"></span>
+                  <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(item)"></span>
+                  <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(item)">
+                    <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
+                    <span x-text="reviewLoopIssueStatus(item)"></span>
+                  </span>
                   <span class="lp-row-issue-subject" x-text="item.issue?.subject || ''"></span>
                 </span>
                 <span class="lp-row-meta">
-                  <span class="lp-state-dot" :data-tone="reviewLoopHero(item).tone" aria-hidden="true"></span>
-                  <span class="mono" x-text="item.sourceBranch || ''"></span>
+                  <span class="wb-branch-chip" x-show="item.sourceBranch">
+                    <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                    <span class="mono" x-text="item.sourceBranch || ''"></span>
+                  </span>
                 </span>
               </button>
             </template>
@@ -924,16 +984,22 @@
                        x-text="'!' + reviewLoopSelectedItem.iid"></a>
                     <h3 x-text="reviewLoopSelectedItem.title || reviewLoopSelectedItem.sourceBranch || reviewLoopSelectedItem.key"></h3>
                   </div>
-                  <p class="lp-detail-meta">
+                  <div class="lp-detail-meta">
                     <a class="lp-issue-link" x-show="reviewLoopSelectedItem.issue" :href="workbenchIssueUrl(reviewLoopSelectedItem.issue?.id)" target="_blank" rel="noreferrer">
-                      <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)" aria-hidden="true"></span>
-                      <span x-text="reviewLoopIssueLabel(reviewLoopSelectedItem)"></span>
+                      <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(reviewLoopSelectedItem)"></span>
+                      <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)">
+                        <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)" aria-hidden="true"></span>
+                        <span x-text="reviewLoopIssueStatus(reviewLoopSelectedItem)"></span>
+                      </span>
                       <span class="lp-issue-subject" x-text="reviewLoopSelectedItem.issue?.subject || ''"></span>
                     </a>
-                    <span class="mono" x-text="reviewLoopSelectedItem.sourceBranch || ''"></span>
-                    <span class="mono" x-show="reviewLoopSelectedItem.targetBranch" x-text="'→ ' + (reviewLoopSelectedItem.targetBranch || '')"></span>
-                    <span x-show="reviewLoopSelectedItem.lastCheckedAt" x-text="'检查于 ' + formatDateTime(reviewLoopSelectedItem.lastCheckedAt)"></span>
-                  </p>
+                    <span class="wb-branch-chip" x-show="reviewLoopSelectedItem.sourceBranch || reviewLoopSelectedItem.targetBranch">
+                      <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                      <span class="mono" x-text="reviewLoopSelectedItem.sourceBranch || ''"></span>
+                      <span class="wb-branch-target mono" x-show="reviewLoopSelectedItem.targetBranch" x-text="'→ ' + (reviewLoopSelectedItem.targetBranch || '')"></span>
+                    </span>
+                    <span class="lp-meta" x-show="reviewLoopSelectedItem.lastCheckedAt" x-text="'检查于 ' + formatDateTime(reviewLoopSelectedItem.lastCheckedAt)"></span>
+                  </div>
                 </div>
                 <div class="lp-detail-actions">
                   <button class="lp-btn primary" type="button"
@@ -1316,9 +1382,11 @@
                                 </span>
                               </span>
                               <span class="board-cell board-subject">
-                                <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
-                                <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer"
+                                <a class="board-issue-no mono" :href="issue.url" target="_blank" rel="noreferrer"
                                    title="打开 Redmine ↗" x-text="'#' + issue.id" @click.stop></a>
+                                <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
+                                <span class="wb-note-chip board-project-chip" x-show="issue.project && (group.name === '（无版本）' || !group.project)"
+                                      :title="issue.project" x-text="issue.project"></span>
                                 <button class="card-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
                                         aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
                                   <svg class="ic ic-s"><use href="#i-workbench"/></svg>
@@ -1406,7 +1474,14 @@
           <div class="drawer-bar">
             <div class="wb-detail-reference">
               <span class="wb-ref" x-text="entry.label"></span>
-              <span class="wb-tag" x-show="entry.status" x-text="entry.issue ? entry.status : mrLabel(entry.mrs[0])"></span>
+              <span class="wb-status-pill" x-show="entry.issue && entry.status"
+                    :data-tone="wbEntryStatusTone(entry)">
+                <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                <span x-text="entry.status"></span>
+              </span>
+              <span class="wb-tag" x-show="entry.mrs[0] && !entry.issue" x-text="mrLabel(entry.mrs[0])"></span>
+              <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
+              <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
             </div>
             <div class="wb-actions">
               <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
@@ -1423,10 +1498,17 @@
           <div class="drawer-scroll">
             <header class="wb-detail-head">
               <h3 x-text="entry.title"></h3>
-              <p class="wb-muted" x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></p>
+              <p class="wb-detail-subline" x-show="entry.project || entry.version">
+                <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
+                <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
+              </p>
               <template x-if="entry.issue">
                 <div class="wb-meta-bundle">
                   <div class="wb-meta-strip">
+                    <span class="wb-status-pill" x-show="entry.issue.status" :data-tone="wbEntryStatusTone(entry)">
+                      <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                      <span x-text="entry.issue.status"></span>
+                    </span>
                     <span class="tracker-tag" x-show="entry.issue.tracker" :class="trackerClass(entry.issue.tracker)">
                       <svg class="ic"><use :href="trackerIcon(entry.issue.tracker)"/></svg>
                       <span x-text="entry.issue.tracker"></span>
@@ -1442,9 +1524,13 @@
                     <span class="wb-meta-chip wb-muted" x-show="entry.issue.assignee && !isAssigneeCurrentUser(entry.issue.assignee)"
                           x-text="'指派 ' + entry.issue.assignee"></span>
                   </div>
-                  <div class="wb-branch-pill" x-show="entry.issue.branch">
-                    <code x-text="entry.issue.branch"></code>
-                    <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue.branch)">复制分支</button>
+                  <div class="wb-branch-pill" x-show="wbEntryBranch(entry)">
+                    <span class="wb-branch-chip">
+                      <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                      <code x-text="wbEntryBranch(entry)"></code>
+                      <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
+                    </span>
+                    <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue?.branch || entry.mrs[0]?.source_branch || '')">复制分支</button>
                   </div>
                 </div>
               </template>
@@ -1496,7 +1582,13 @@
                                 x-text="mr.assignees?.length ? '指派 ' + mr.assignees.slice(0, 2).map(name => '@' + name).join('、') : '作者 @' + mr.author"
                                 :title="(mr.assignees || []).join('、')"></span>
                         </div>
-                        <p class="wb-mr-branch mono" x-text="[mr.source_branch, mr.target_branch].filter(Boolean).join(' → ')"></p>
+                        <p class="wb-mr-branch">
+                          <span class="wb-branch-chip" x-show="mr.source_branch || mr.target_branch">
+                            <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                            <span class="mono" x-text="mr.source_branch || ''"></span>
+                            <span class="wb-branch-target mono" x-show="mr.target_branch" x-text="'→ ' + (mr.target_branch || '')"></span>
+                          </span>
+                        </p>
                         <div class="wb-loop-bar" x-show="mr.state === 'opened'">
                           <template x-if="!reviewLoopItem(mr)">
                             <div class="wb-loop-compact">

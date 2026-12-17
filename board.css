@@ -734,3 +734,13 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+.board-issue-no {
+  flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--accent-strong); font-size: 12px; line-height: 1.5;
+  text-decoration: none;
+}
+.board-issue-no:hover { color: var(--text); border-color: var(--line-strong); }
+.board-subject .issue-subject-btn { min-width: 80px; }
+.board-project-chip { flex: none; max-width: 150px; }
+.board-group-head .board-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--mute)); }

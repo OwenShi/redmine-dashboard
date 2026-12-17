@@ -22,10 +22,11 @@ const {
   describeRunnerCommand,
   collectGitChanges,
   syncWorktreeToRemote,
+  cleanWorktreeChanges,
   summarizeDirtyEntries,
   gitDirtyStatus,
 } = require('../review-loop-runner');
-const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems } = require('../workbench');
+const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -1098,6 +1099,108 @@ test('stale worktree 暂停可一键同步并自动重新入队', async () => {
   }
 });
 
+test('paused_dirty_worktree 清理流程：请求经心跳下发、成功后重新排队、失败保留错误', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'dirty_worktree',
+        reason: 'worktree (/tmp/wt/demo) 存在未提交改动，已安全暂停：M a.txt',
+      },
+    });
+    // 非脏状态不允许清理
+    const otherEntry = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    assert.equal(otherEntry.statusCode, 200);
+
+    const clean = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/clean',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(clean.statusCode, 200);
+    assert.ok(clean.body.item.worktreeCleanRequest?.id);
+    const requestId = clean.body.item.worktreeCleanRequest.id;
+    assert.match(clean.body.item.lastReason, /git stash push/);
+
+    const hb = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: { name: 'mac', host: 'mac.local', pid: 123, capabilities: ['agy'], busyJobId: '' },
+    });
+    assert.deepEqual(
+      hb.body.control.worktreeCleanRequests.map((r) => ({ requestId: r.requestId, key: r.key, sourceBranch: r.sourceBranch })),
+      [{ requestId, key: '23!40907', sourceBranch: 'hotfix/bug-165000' }]
+    );
+
+    const result = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-clean-result',
+      headers: auth,
+      body: { key: '23!40907', requestId, ok: true, message: '已暂存到 git stash' },
+    });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.item.worktreeCleanRequest, null);
+    assert.equal(result.body.item.status, 'queued');
+    assert.ok(result.body.item.pendingJob);
+
+    // 失败路径：保留状态并给出错误
+    const claim2 = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId: claim2.body.job.jobId, phase: 'done', status: 'paused', blocker: 'dirty_worktree', reason: 'worktree (/tmp/wt/demo) 存在未提交改动' },
+    });
+    const clean2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/clean',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    const failed = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-clean-result',
+      headers: auth,
+      body: { key: '23!40907', requestId: clean2.body.item.worktreeCleanRequest.id, ok: false, message: '暂存未提交改动失败：boom' },
+    });
+    assert.equal(failed.body.item.status, 'paused_dirty_worktree');
+    assert.match(failed.body.item.lastError, /清理 worktree 失败：暂存未提交改动失败/);
+
+    // 已完成/非脏状态（converged）拒绝清理
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/reset', headers: auth, body: { key: '23!40907', skipEvaluate: true } });
+    const refused = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/clean',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(refused.statusCode, 409);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('错误状态归类：dirty、cancelled、timeout 与兼容旧版 stale 原因', async () => {
   const cases = [
     ['dirty_worktree', 'worktree (/tmp/wt) 存在未提交改动，已安全暂停', 'paused_dirty_worktree'],
@@ -1173,6 +1276,50 @@ test('syncWorktreeToRemote 仅同步干净 worktree，脏工作区拒绝', async
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('cleanWorktreeChanges 用 git stash（含未跟踪文件）清理工作区，干净时幂等', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-clean-'));
+  try {
+    const repo = path.join(tmpDir, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['-C', repo, 'init', '-q']);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+    execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+    execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'init']);
+
+    const clean = await cleanWorktreeChanges(repo, 'hotfix/clean-test');
+    assert.equal(clean.ok, true);
+    assert.match(clean.message, /没有未提交改动/);
+
+    fs.appendFileSync(path.join(repo, 'a.txt'), 'modified\n');
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'new\n');
+    const res = await cleanWorktreeChanges(repo, 'hotfix/clean-test');
+    assert.equal(res.ok, true, res.message);
+    assert.match(res.message, /已暂存到 git stash/);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'base\n');
+    assert.equal(fs.existsSync(path.join(repo, 'untracked.txt')), false);
+    // 改动在 stash 中可找回
+    const stashList = execFileSync('git', ['-C', repo, 'stash', 'list'], { encoding: 'utf8' });
+    assert.match(stashList, /hotfix\/clean-test/);
+    assert.match(stashList, /review-loop 自动暂存/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('worktreeCleanCommand 从 lastReason 提取 worktree 路径与分支生成可复制命令', () => {
+  const cmd = worktreeCleanCommand(
+    'worktree (/Users/shiwj/Documents/workspace/Scutech/dbackup2-mr37990) 存在未提交改动，已安全暂停：M a.txt',
+    'hotfix/task-151726-restore'
+  );
+  assert.match(cmd, /^cd "\/Users\/shiwj\/Documents\/workspace\/Scutech\/dbackup2-mr37990"$/m);
+  assert.match(cmd, /git stash push --include-untracked/);
+  assert.match(cmd, /git fetch gitlab hotfix\/task-151726-restore && git reset --hard FETCH_HEAD/);
+  assert.equal(worktreeCleanCommand('no path here', 'hotfix/x'), '');
+  assert.equal(worktreeCleanCommand('worktree (relative/path) 存在未提交改动', '').split('\n').length, 3);
 });
 
 test('review-loop-runner worktree 辅助：分支校验、目标路径与本地检出', async () => {

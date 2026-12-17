@@ -1025,6 +1025,7 @@ function createReviewLoopApi(deps = {}) {
         lastError: '',
         worktreeRequest: null,
         worktreeSyncRequest: null,
+        worktreeCleanRequest: null,
         logTail: '',
         aiCount: 0,
         humanCount: 0,
@@ -1049,6 +1050,7 @@ function createReviewLoopApi(deps = {}) {
           entry.pendingJob = null;
           entry.worktreeRequest = null;
           entry.worktreeSyncRequest = null;
+          entry.worktreeCleanRequest = null;
           if (entry.status !== 'running') {
             entry.status = 'disabled';
             entry.lastReason = '已手动暂停托管';
@@ -1118,6 +1120,7 @@ function createReviewLoopApi(deps = {}) {
       entry.pendingJob = null;
       entry.worktreeRequest = null;
       entry.worktreeSyncRequest = null;
+      entry.worktreeCleanRequest = null;
       entry.lastError = '';
       entry.status = 'watching';
       entry.lastReason = '已重置轮次并恢复托管';
@@ -1185,6 +1188,35 @@ function createReviewLoopApi(deps = {}) {
           requestedAt: stamp,
         };
         entry.lastReason = `已请求 Runner 将分支 ${branch} 的 worktree 同步到远端最新提交，完成后会自动重新入队…`;
+        entry.lastError = '';
+        entry.updatedAt = stamp;
+        saveState();
+      }
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/worktree/clean') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (entry.status === 'running') {
+        return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要清理 worktree' });
+      }
+      const branch = String(entry.sourceBranch || '').trim();
+      if (!branch) {
+        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+      }
+      if (entry.status !== 'paused_dirty_worktree' && !/存在未提交改动/.test(String(entry.lastReason || ''))) {
+        return sendJson(res, 409, { error: '当前不需要清理 worktree（仅 worktree 有未提交改动时可清理）' });
+      }
+      const stamp = new Date(now()).toISOString();
+      const requestedAt = Date.parse(entry.worktreeCleanRequest?.requestedAt || '') || 0;
+      if (!entry.worktreeCleanRequest || !requestedAt || now() - requestedAt >= 120_000) {
+        entry.worktreeCleanRequest = {
+          id: 'wc-' + crypto.randomBytes(6).toString('hex'),
+          requestedAt: stamp,
+        };
+        entry.lastReason = `已请求 Runner 暂存分支 ${branch} 的 worktree 未提交改动（git stash push --include-untracked），完成后自动重试…`;
         entry.lastError = '';
         entry.updatedAt = stamp;
         saveState();
@@ -1346,6 +1378,16 @@ function createReviewLoopApi(deps = {}) {
           iid: item.iid,
         }))
         .slice(0, 10);
+      const worktreeCleanRequests = Object.values(state.items)
+        .filter((item) => item.enabled && item.worktreeCleanRequest && item.sourceBranch)
+        .map((item) => ({
+          requestId: item.worktreeCleanRequest.id,
+          key: item.key,
+          sourceBranch: item.sourceBranch,
+          projectId: item.projectId,
+          iid: item.iid,
+        }))
+        .slice(0, 10);
       saveState();
       for (const item of awakened) {
         try {
@@ -1365,6 +1407,7 @@ function createReviewLoopApi(deps = {}) {
           restartId,
           worktreeRequests,
           worktreeSyncRequests,
+          worktreeCleanRequests,
         },
       });
     }
@@ -1570,6 +1613,39 @@ function createReviewLoopApi(deps = {}) {
       const message = String(body.message || '同步 worktree 失败').trim().slice(0, 400);
       entry.lastError = `同步 worktree 失败：${message}`;
       entry.lastReason = `同步 worktree 失败：${message}`;
+      saveState();
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-clean-result') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      const requestId = String(body.requestId || '');
+      if (!entry.worktreeCleanRequest || entry.worktreeCleanRequest.id !== requestId) {
+        return sendJson(res, 200, { ok: true, ignored: true });
+      }
+      const stamp = new Date(now()).toISOString();
+      entry.worktreeCleanRequest = null;
+      entry.updatedAt = stamp;
+      if (body.ok) {
+        const detail = String(body.message || '未提交改动已暂存').trim().slice(0, 200);
+        entry.lastError = '';
+        entry.status = 'watching';
+        entry.lastReason = `已清理 worktree（${detail}），正在重新检查并排队…`;
+        saveState();
+        try {
+          await evaluateManagedMr(entry, { forceDispatch: true });
+        } catch (err) {
+          entry.lastError = err.message;
+          entry.updatedAt = new Date(now()).toISOString();
+          saveState();
+        }
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+      }
+      const message = String(body.message || '清理 worktree 失败').trim().slice(0, 400);
+      entry.lastError = `清理 worktree 失败：${message}`;
+      entry.lastReason = `清理 worktree 失败：${message}`;
       saveState();
       return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
     }

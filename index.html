@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.17</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.18</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -603,7 +603,7 @@
                                   <div class="conclusion-actions">
                                     <button class="wb-loop-primary" type="button"
                                             x-show="Boolean(reviewLoopPrimaryLabel(reviewLoopItem(mr)))"
-                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || Boolean(reviewLoopItem(mr)?.worktreeRequest || reviewLoopItem(mr)?.worktreeSyncRequest)"
+                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || Boolean(reviewLoopItem(mr)?.worktreeRequest || reviewLoopItem(mr)?.worktreeSyncRequest || reviewLoopItem(mr)?.worktreeCleanRequest)"
                                             @click="runReviewLoopPrimaryAction(reviewLoopItem(mr))"
                                             x-text="reviewLoopPrimaryLabel(reviewLoopItem(mr))"></button>
                                     <a class="wb-loop-primary" x-show="!reviewLoopPrimaryLabel(reviewLoopItem(mr)) && Boolean(reviewLoopExternalActionLabel(reviewLoopItem(mr)))"
@@ -1008,7 +1008,7 @@
                 <div class="lp-detail-actions">
                   <button class="lp-btn primary" type="button"
                           x-show="Boolean(reviewLoopPrimaryLabel(reviewLoopSelectedItem))"
-                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || Boolean(reviewLoopSelectedItem.worktreeRequest || reviewLoopSelectedItem.worktreeSyncRequest)"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || Boolean(reviewLoopSelectedItem.worktreeRequest || reviewLoopSelectedItem.worktreeSyncRequest || reviewLoopSelectedItem.worktreeCleanRequest)"
                           @click="runReviewLoopPrimaryAction(reviewLoopSelectedItem)"
                           x-text="reviewLoopPrimaryLabel(reviewLoopSelectedItem)"></button>
                   <a class="lp-btn primary" x-show="!reviewLoopPrimaryLabel(reviewLoopSelectedItem) && Boolean(reviewLoopExternalActionLabel(reviewLoopSelectedItem))"
@@ -1627,7 +1627,7 @@
                                   <div class="conclusion-actions">
                                     <button class="wb-loop-primary" type="button"
                                             x-show="Boolean(reviewLoopPrimaryLabel(reviewLoopItem(mr)))"
-                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || Boolean(reviewLoopItem(mr)?.worktreeRequest || reviewLoopItem(mr)?.worktreeSyncRequest)"
+                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || Boolean(reviewLoopItem(mr)?.worktreeRequest || reviewLoopItem(mr)?.worktreeSyncRequest || reviewLoopItem(mr)?.worktreeCleanRequest)"
                                             @click="runReviewLoopPrimaryAction(reviewLoopItem(mr))"
                                             x-text="reviewLoopPrimaryLabel(reviewLoopItem(mr))"></button>
                                     <a class="wb-loop-primary" x-show="!reviewLoopPrimaryLabel(reviewLoopItem(mr)) && Boolean(reviewLoopExternalActionLabel(reviewLoopItem(mr)))"
@@ -1964,9 +1964,16 @@
   <section class="wb-palette wb-confirm" role="alertdialog" aria-modal="true" aria-label="确认操作"
            @keydown.escape.stop.prevent="cancelConfirm()">
     <p x-text="wb.reviewLoop.confirm?.message || ''"></p>
+    <div class="wb-confirm-cmd" x-show="wb.reviewLoop.confirm?.command">
+      <div class="wb-confirm-cmd-head">
+        <span x-text="wb.reviewLoop.confirm?.commandLabel || '也可在终端自行执行'"></span>
+        <button class="wb-mini-btn" type="button" @click="copyReviewLoopCommand()">复制命令</button>
+      </div>
+      <pre class="wb-confirm-cmd-text mono" x-text="wb.reviewLoop.confirm?.command || ''"></pre>
+    </div>
     <div class="wb-confirm-actions">
       <button class="filter-chip" type="button" @click="cancelConfirm()">取消</button>
-      <button class="filter-chip danger" type="button" @click="confirmReviewLoopAction()">确认</button>
+      <button class="filter-chip danger" type="button" @click="confirmReviewLoopAction()" x-text="wb.reviewLoop.confirm?.confirmText || '确认'"></button>
     </div>
   </section>
 </div>

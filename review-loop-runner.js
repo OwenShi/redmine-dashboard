@@ -539,6 +539,37 @@ async function collectGitChanges(dir, beforeHead, afterHead) {
   }
 }
 
+async function cleanWorktreeChanges(worktreePath, branch) {
+  const cleanBranch = String(branch || '').trim() || 'dirty';
+  if (!worktreePath) return { ok: false, message: '未找到该分支对应的 worktree' };
+  let dirty;
+  try {
+    dirty = await gitDirtyStatus(worktreePath);
+  } catch (err) {
+    return { ok: false, message: `读取 worktree 状态失败：${err.message}` };
+  }
+  const preview = describeDirtyPreview(String(dirty || '').split(/\r?\n/).filter(Boolean));
+  if (!dirty) return { ok: true, message: 'worktree 本来就没有未提交改动', preview: '' };
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const message = `review-loop 自动暂存 ${cleanBranch} ${stamp}`;
+  try {
+    await runFile('git', ['-C', worktreePath, 'stash', 'push', '--include-untracked', '-m', message], {
+      timeout: 60_000,
+      maxBuffer: 256_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    const after = await gitDirtyStatus(worktreePath);
+    const afterPreview = describeDirtyPreview(String(after || '').split(/\r?\n/).filter(Boolean));
+    if (after) {
+      return { ok: false, message: `暂存后工作区仍有未提交改动：${afterPreview || '未知'}`, preview };
+    }
+    return { ok: true, message: '已暂存到 git stash', preview, stashMessage: message };
+  } catch (err) {
+    const detail = String(err && err.stderr ? err.stderr : (err && err.message) || '').trim().split(/\r?\n/).filter(Boolean).pop() || 'stash 失败';
+    return { ok: false, message: `暂存未提交改动失败：${detail.slice(0, 200)}`, preview };
+  }
+}
+
 async function syncWorktreeToRemote(worktreePath, sourceBranch) {
   const branch = String(sourceBranch || '').trim();
   if (!worktreePath) return { ok: false, message: `本机未找到分支 ${branch} 对应的 worktree，请先准备 worktree` };
@@ -804,6 +835,44 @@ async function startRunner() {
     await getWorktrees({ force: true });
   }
 
+  async function handleWorktreeCleanRequests(requests) {
+    if (!Array.isArray(requests) || !requests.length) return;
+    for (const request of requests) {
+      const requestId = String(request.requestId || '');
+      const branch = String(request.sourceBranch || '').trim();
+      let result;
+      try {
+        const trees = await getWorktrees({ force: true });
+        result = await cleanWorktreeChanges(trees.get(branch), branch);
+      } catch (err) {
+        result = { ok: false, message: err.message };
+      }
+      if (result.ok) {
+        console.log(`[runner] 已清理 worktree 未提交改动 ${branch}: ${result.message}`);
+        cachedTrees = null;
+        cachedTreesAt = 0;
+      } else {
+        console.warn(`[runner] 清理 worktree 失败 ${branch}: ${result.message}`);
+      }
+      try {
+        await requestJson(dashboardUrl, '/api/review-loop/runner/worktree-clean-result', {
+          method: 'POST',
+          token,
+          body: {
+            key: request.key,
+            requestId,
+            ok: result.ok,
+            message: result.message || '',
+            preview: result.preview || '',
+          },
+        });
+      } catch (err) {
+        console.error(`[runner] 回报 worktree 清理结果失败: ${err.message}`);
+      }
+    }
+    await getWorktrees({ force: true });
+  }
+
   const sendHeartbeat = async ({ includeWorktrees = true, forceWorktrees = false } = {}) => {
     const trees = includeWorktrees ? await getWorktrees({ force: forceWorktrees }) : null;
     const payload = {
@@ -829,6 +898,9 @@ async function startRunner() {
     }
     if (!busyJobId && Array.isArray(control.worktreeSyncRequests) && control.worktreeSyncRequests.length) {
       await handleWorktreeSyncRequests(control.worktreeSyncRequests);
+    }
+    if (!busyJobId && Array.isArray(control.worktreeCleanRequests) && control.worktreeCleanRequests.length) {
+      await handleWorktreeCleanRequests(control.worktreeCleanRequests);
     }
     return { trees, control };
   };
@@ -1093,6 +1165,7 @@ module.exports = {
   describeRunnerCommand,
   collectGitChanges,
   syncWorktreeToRemote,
+  cleanWorktreeChanges,
   summarizeDirtyEntries,
   gitDirtyStatus,
 };

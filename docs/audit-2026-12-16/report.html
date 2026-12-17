@@ -115,6 +115,7 @@
   <a class="sub" href="#batch15">6.11 元信息胶囊化（分支 / 版本 / 状态）</a>
   <a class="sub" href="#batch16">6.12 自动收敛左栏信息层级</a>
   <a class="sub" href="#batch17">6.13 修复标题闪烁（先英文再中文）</a>
+  <a class="sub" href="#batch18">6.14 清理 worktree：暂存改动 + 确认 + 可复制命令</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -685,6 +686,15 @@
 <li><strong>工作台首屏两次投影</strong>：<code>refreshWorkbench</code> 先等 <code>/api/mrs</code> 到就 <code>updateWorkbenchProjection</code>，此时只有 MR 列表 → 渲染 MR 标题行；<code>/api/recent</code> / <code>/api/overview</code> 随后到 → 同一行换成工单中文主题。修复：<code>wb.initialReady</code> 之前不投影（<code>x-effect</code> 触发也被拦下），核心数据取齐后在 <code>finally</code> 统一投影一次；加载中显示「正在同步事项…」。慢网络模拟（recent 2.5s / overview 3.5s 延迟）下标题快照仅 1 次、直接是中文工单主题。</li>
 </ul>
 <p>验证：单测 32/32（新增缓存过期沿用旧值 + 持久化跨重启 + 前端合并保留 issue 3 个用例）；线上 177（b1216.17）1600 宽度 0 横向溢出、0 pageerror。部署：备份 <code>C:\\redmine-dashboard\\deploy-backup-20261217-1505</code> → scp <code>index.html / review-loop-server.js / workbench.js / tests</code> → 计划任务重启（PID 58660）。</p>
+
+<h2 id="batch18">6.14 修复「清理后重试」名不副实：暂存改动 + 确认 + 可复制命令（2026-12-17 傍晚，b1216.18）</h2>
+<p>排查 <code>!41044</code> 的 <code>paused_dirty_worktree</code> 时发现主按钮「清理后重试」只调 <code>run-now</code> 重试，不清理 worktree，点几次都回到同样错误（执行记录 × 3）。本次改为真正的清理：</p>
+<ul>
+<li><strong>Runner</strong>：新增 <code>cleanWorktreeChanges(path, branch)</code>，先 <code>git status --porcelain</code> 确认脏，再 <code>git stash push --include-untracked -m "review-loop 自动暂存 &lt;branch&gt; &lt;ts&gt;"</code>；回读确认工作区干净，否则报错；心跳新增 <code>worktreeCleanRequests</code> 处理，回报 <code>/api/review-loop/runner/worktree-clean-result</code>。</li>
+<li><strong>服务端</strong>：新增 <code>POST /api/review-loop/worktree/clean</code>（仅 <code>paused_dirty_worktree</code> 可调用，其余 409），生成 <code>worktreeCleanRequest</code> 并经心跳下发；结果成功 → <code>status=watching</code> 并 <code>evaluateManagedMr(forceDispatch)</code> 重新评估入队；失败保留原状态与 <code>lastError</code>；watch 初始化/暂停/重置时清理该字段。</li>
+<li><strong>前端</strong>：主按钮文案改为「暂存改动并重试」→ 弹出确认框（说明含未跟踪文件、暂存后可用 <code>git stash pop</code> 取回），框内带 <strong>可复制命令块</strong>：<code>cd "&lt;worktree&gt;"</code> / <code>git status --short</code> / <code>git stash push --include-untracked -m "manual stash before review-loop"</code> / <code>git fetch gitlab &lt;branch&gt; &amp;&amp; git reset --hard FETCH_HEAD</code>，供自行处理；命令由纯函数 <code>worktreeCleanCommand</code> 从 <code>lastReason</code> 解析路径与分支生成（有单测）。确认后才调接口；轮询活跃条件包含 <code>worktreeCleanRequest</code>。</li>
+</ul>
+<p>验证：单测 <strong>35/35</strong>（新增清理端点完整链路、cleanWorktreeChanges stash 幂等与可找回、worktreeCleanCommand 3 个用例）；本地与线上确认弹窗文案、可复制命令、取消关闭、确认调接口均正常，0 pageerror / 0 溢出。线上实测：触发清理后 <code>!41044</code> 的 worktree <code>dbackup2-mr37990</code> 变干净（0 项改动），5 个未提交文件进 <code>stash@{0}</code>（<code>review-loop 自动暂存 hotfix/task-151726-restore …</code>），状态从 <code>paused_dirty_worktree</code> 自动重新评估（head <code>240f7cd</code>），随后因 MR 最新提交存在合并冲突转为 <code>paused_conflict</code>（与脏文件无关）。部署：备份 <code>C:\\redmine-dashboard\\deploy-backup-20261217-1835</code> → scp 5 文件 → 计划任务重启（PID 58244）；本机 <code>bash runner-service.sh restart</code> 重启 Runner 加载新代码。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

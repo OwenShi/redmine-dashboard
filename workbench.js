@@ -38,6 +38,22 @@ const REVIEW_LOOP_STATUS_META = {
 };
 const STALE_DRAFT_DAYS = 14;
 
+// 从 paused_dirty_worktree 的 lastReason 里解出 worktree 路径与分支，生成可在终端自行执行的清理命令
+function worktreeCleanCommand(lastReason, sourceBranch) {
+  const reason = String(lastReason || '');
+  const match = reason.match(/worktree\s*[（(]([^()（）]+)[）)]/);
+  const path = match ? match[1].trim() : '';
+  const branch = String(sourceBranch || '').trim();
+  if (!path) return '';
+  const lines = [
+    'cd ' + JSON.stringify(path),
+    'git status --short',
+    'git stash push --include-untracked -m "manual stash before review-loop"',
+  ];
+  if (branch) lines.push('git fetch gitlab ' + branch + ' && git reset --hard FETCH_HEAD');
+  return lines.join('\n');
+}
+
 // 自动收敛轮询合并：响应里某条暂时缺 issue（缓存过期/上游抖动）时沿用上次的工单主题，
 // 避免左栏标题先从工单主题回退成 MR 标题、下个周期再切回来造成闪烁。
 function mergeReviewLoopItems(previousItems, nextItems) {
@@ -1148,7 +1164,7 @@ function workbench() {
       clearTimeout(this._reviewLoopTimer);
       const pageOpen = this.tab === 'loop';
       const active = Object.values(this.wb.reviewLoop.items || {})
-        .some((item) => item.enabled && (REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status) || Boolean(item.worktreeRequest) || Boolean(item.worktreeSyncRequest)));
+        .some((item) => item.enabled && (REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status) || Boolean(item.worktreeRequest) || Boolean(item.worktreeSyncRequest) || Boolean(item.worktreeCleanRequest)));
       if (!pageOpen && !active) return;
       const delay = failed ? 15_000 : (pageOpen ? 5_000 : 20_000);
       this._reviewLoopTimer = setTimeout(() => {
@@ -1312,7 +1328,7 @@ function workbench() {
         case 'paused_stale_worktree':
           return make('attention', '需要处理', '本地分支落后远端', '同步 worktree 后继续');
         case 'paused_dirty_worktree':
-          return make('attention', '需要处理', 'worktree 有未提交改动', '清理后重试');
+          return make('attention', '需要处理', 'worktree 有未提交改动', '暂存改动后重试，或复制命令自行处理');
         case 'paused_cancelled':
           return make('neutral', '已中止', '任务已手动中止', '可重新执行');
         case 'paused_agent':
@@ -1347,7 +1363,7 @@ function workbench() {
       if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
       if (item.status === 'disabled') return '恢复托管';
-      if (item.status === 'paused_dirty_worktree') return '清理后重试';
+      if (item.status === 'paused_dirty_worktree') return item.worktreeCleanRequest ? '清理并重试…' : '暂存改动并重试';
       if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) return '重新执行';
       if (item.status === 'paused_confirm_resolve') return '确认已解决并关闭讨论';
       return '';
@@ -1360,7 +1376,8 @@ function workbench() {
       if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
       if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
       if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
-      if (['paused_agent', 'paused_timeout', 'paused_cancelled', 'paused_dirty_worktree'].includes(item.status)) {
+      if (item.status === 'paused_dirty_worktree') return this.cleanReviewLoopWorktree(item);
+      if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) {
         return this.runReviewLoopKeyNow(key);
       }
       return undefined;
@@ -1464,6 +1481,14 @@ function workbench() {
       if (item.worktreeRequest) return true;
       if (item.status === 'paused_no_worktree') return true;
       return item.status === 'paused_agent' && /worktree/i.test(String(item.lastReason || ''));
+    },
+    reviewLoopNeedsWorktreeClean(item) {
+      if (!item) return false;
+      if (item.worktreeCleanRequest) return true;
+      return item.status === 'paused_dirty_worktree' || (item.status === 'paused_agent' && /dirty_worktree/i.test(String(item.lastReason || '')));
+    },
+    reviewLoopDirtyCommand(item) {
+      return worktreeCleanCommand(item?.lastReason, item?.sourceBranch);
     },
     get reviewLoopManagedCount() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
@@ -1891,6 +1916,40 @@ function workbench() {
         this.setReviewLoopBusy(key, false);
       }
     },
+    async cleanReviewLoopWorktree(item, { confirmed = false } = {}) {
+      const key = item && typeof item === 'object' ? item.key : item;
+      if (!key) return;
+      if (!confirmed) {
+        const command = this.reviewLoopDirtyCommand(item && typeof item === 'object' ? item : this.wb.reviewLoop.items?.[key]);
+        return this.requestConfirm(
+          '将把该 worktree 里所有未提交改动（含未跟踪文件）暂存到 git stash，然后自动重试。暂存后仍可用 git stash pop 取回；若需自行处理，可复制下方命令在终端执行。',
+          () => this.cleanReviewLoopWorktree(key, { confirmed: true }),
+          { confirmText: '确认暂存并重试', command, commandLabel: '复制到终端自行处理' }
+        );
+      }
+      const rl = this.wb.reviewLoop;
+      if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/worktree/clean', {
+          method: 'POST',
+          body: { key },
+        });
+        this.applyReviewLoopState(data.state);
+        this.scheduleReviewLoopRefresh();
+        this.setWorkbenchNotice('已请求 Runner 暂存未提交改动并重试…');
+      } catch (err) {
+        this.handleReviewLoopWriteError(key, err);
+      } finally {
+        this.setReviewLoopBusy(key, false);
+      }
+    },
+    copyReviewLoopCommand() {
+      const text = this.wb.reviewLoop.confirm?.command || '';
+      if (!text) return;
+      this.copyWorkbenchText(text);
+    },
     async syncReviewLoopWorktree(key) {
       if (!key) return;
       const rl = this.wb.reviewLoop;
@@ -1951,8 +2010,8 @@ function workbench() {
         this.setReviewLoopBusy(key, false);
       }
     },
-    requestConfirm(message, onConfirm) {
-      this.wb.reviewLoop.confirm = { message, onConfirm };
+    requestConfirm(message, onConfirm, options = {}) {
+      this.wb.reviewLoop.confirm = { message, onConfirm, ...options };
     },
     cancelConfirm() {
       this.wb.reviewLoop.confirm = null;
@@ -2250,6 +2309,6 @@ function workbench() {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
-    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems,
+    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand,
   };
 }

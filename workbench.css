@@ -1141,9 +1141,12 @@ a.wb-fact:hover { text-decoration: underline; }
 }
 
 .wb-toast[data-auto="1"] { color: var(--mute); }
-.wb-confirm { width: min(420px, calc(100vw - 32px)); padding: 18px 20px; display: grid; gap: 14px; }
+.wb-confirm { width: min(520px, calc(100vw - 32px)); padding: 18px 20px; display: grid; gap: 14px; }
 .wb-confirm p { font-size: 13px; line-height: 1.6; color: var(--text); }
 .wb-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.wb-confirm-cmd { border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface); overflow: hidden; }
+.wb-confirm-cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-bottom: 1px solid var(--line-soft); color: var(--mute); font-size: 12px; }
+.wb-confirm-cmd-text { margin: 0; padding: 9px 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 12px; line-height: 1.55; color: var(--dim); }
 
 /* ── 元信息胶囊：状态 / 版本 / 分支，从灰字改为可扫读的 chip ── */
 .wb-status-pill {

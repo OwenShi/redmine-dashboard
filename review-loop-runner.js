@@ -2,6 +2,7 @@
 'use strict';
 
 const { execFile, spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
@@ -11,6 +12,7 @@ const { promisify } = require('util');
 const { parseWorktrees } = require('./workbench-server');
 
 const runFile = promisify(execFile);
+const DEFAULT_CLAUDE_ALLOWED_TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,TodoWrite,Skill,WebFetch,WebSearch';
 
 function parseEnvFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return {};
@@ -215,8 +217,12 @@ function buildRunnerCommand(job, cliBins, options = {}) {
 
   if (runner === 'claude') {
     if (!cliBins.claude) throw new Error('本机未找到 claude CLI，请在 .runner.env 中配置 CLAUDE_BIN');
-    const mode = options.claudePermissionMode || 'auto';
+    const mode = options.claudePermissionMode || 'dontAsk';
     const args = ['-p', prompt, '--permission-mode', mode, '--output-format', 'text'];
+    const allowedTools = String(
+      options.claudeAllowedTools || (mode === 'dontAsk' ? DEFAULT_CLAUDE_ALLOWED_TOOLS : '')
+    ).trim();
+    if (mode === 'dontAsk' && allowedTools) args.push('--allowedTools', allowedTools);
     if (job.model) args.push('--model', job.model);
     return { bin: cliBins.claude, args, runner };
   }
@@ -353,19 +359,250 @@ async function scanWorktrees(repos) {
   return map;
 }
 
+function isValidBranchName(branch) {
+  if (typeof branch !== 'string') return false;
+  const name = branch.trim();
+  if (!name || name !== branch || name.length > 200) return false;
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) return false;
+  if (name.includes('..') || name.includes('//') || name.includes('@{')) return false;
+  return /^[A-Za-z0-9._/-]+$/.test(name);
+}
+
+function worktreeTargetPath(root, repo, branch) {
+  const repoName = path.basename(repo) || 'repo';
+  const slug = branch
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'branch';
+  const hash = crypto.createHash('sha1').update(branch).digest('hex').slice(0, 6);
+  return path.join(root, repoName, `${slug}-${hash}`);
+}
+
+async function gitRefExists(repo, ref) {
+  try {
+    await runFile('git', ['-C', repo, 'show-ref', '--verify', '--quiet', ref], { timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function prepareWorktreeForBranch(repos, branch, options = {}) {
+  const list = Array.isArray(repos) ? repos : [];
+  const cleanBranch = String(branch || '').trim();
+  if (!isValidBranchName(cleanBranch)) {
+    return { ok: false, message: `分支名不合法：${cleanBranch || '(空)'}` };
+  }
+  const existing = await scanWorktrees(list);
+  if (existing.has(cleanBranch)) {
+    return { ok: true, path: existing.get(cleanBranch), message: '该分支的 worktree 已存在' };
+  }
+  let repo = '';
+  let remoteRef = '';
+  for (const candidate of list) {
+    if (await gitRefExists(candidate, `refs/heads/${cleanBranch}`)) {
+      repo = candidate;
+      break;
+    }
+  }
+  if (!repo) {
+    for (const candidate of list) {
+      for (const remoteName of ['origin', 'gitlab']) {
+        const ref = `refs/remotes/${remoteName}/${cleanBranch}`;
+        if (await gitRefExists(candidate, ref)) {
+          repo = candidate;
+          remoteRef = ref;
+          break;
+        }
+      }
+      if (repo) break;
+    }
+  }
+  if (!repo) {
+    return { ok: false, message: `本机仓库中未找到分支 ${cleanBranch}，请先拉取或创建该分支` };
+  }
+  const root = options.root || path.join(os.homedir(), '.local', 'state', 'mr-review-loop', 'worktrees');
+  const target = worktreeTargetPath(root, repo, cleanBranch);
+  if (fs.existsSync(target)) {
+    return { ok: false, message: `目标 worktree 目录已存在：${target}` };
+  }
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const args = remoteRef
+      ? ['-C', repo, 'worktree', 'add', '--track', '-b', cleanBranch, target, remoteRef]
+      : ['-C', repo, 'worktree', 'add', target, cleanBranch];
+    await runFile('git', args, { timeout: 60_000, maxBuffer: 512_000 });
+    return {
+      ok: true,
+      path: target,
+      message: remoteRef ? `已从 ${remoteRef} 创建本地分支并检出` : '已创建 worktree',
+    };
+  } catch (err) {
+    const detail = String(err && err.stderr ? err.stderr : (err && err.message) || '')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .pop() || 'git worktree add 失败';
+    return { ok: false, message: detail.slice(0, 400) };
+  }
+}
+
 async function gitHeadSha(dir) {
   const { stdout } = await runFile('git', ['-C', dir, 'rev-parse', 'HEAD'], { timeout: 5000 });
   return stdout.trim();
 }
 
-async function gitDirtyStatus(dir) {
-  const { stdout } = await runFile('git', ['-C', dir, 'status', '--porcelain'], { timeout: 5000 });
-  return stdout.trim();
+// 未跟踪杂项（OS 元数据、Agent 会话元数据）不应阻塞 worktree 安全检查；
+// 其余未跟踪文件（可能是用户新写的源码）仍按脏工作区处理。
+const DIRTY_NOISE_PATTERNS = [
+  /(^|\/)\.DS_Store$/,
+  /(^|\/)Thumbs\.db$/i,
+  /(^|\/)\.workbuddy(\/|$)/,
+];
+
+function summarizeDirtyEntries(raw) {
+  const lines = String(raw || '').split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
+  const entries = [];
+  let ignored = 0;
+  for (const line of lines) {
+    const entryPath = line.slice(3).trim();
+    if (/^\?\?/.test(line) && DIRTY_NOISE_PATTERNS.some((re) => re.test(entryPath))) {
+      ignored += 1;
+      continue;
+    }
+    entries.push(line);
+  }
+  return { entries, ignored };
 }
 
-function executeCommand(bin, args, { cwd, env, timeoutMs, onProgress, shouldAbort }) {
+function describeDirtyPreview(entries, limit = 6) {
+  return entries.slice(0, limit).map((line) => line.trim()).join('；').slice(0, 240);
+}
+
+async function gitDirtyStatus(dir) {
+  const { stdout } = await runFile('git', ['-C', dir, 'status', '--porcelain', '--untracked-files=all'], { timeout: 5000 });
+  const raw = stdout.trim();
+  if (!raw) return '';
+  const { entries, ignored } = summarizeDirtyEntries(raw);
+  if (!entries.length) {
+    if (ignored) console.warn(`[runner] 忽略 ${ignored} 项未跟踪杂项（.DS_Store / .workbuddy 等）：${dir}`);
+    return '';
+  }
+  return entries.join('\n');
+}
+
+function describeRunnerCommand(cmd) {
+  const bin = cmd && cmd.bin ? String(cmd.bin) : '';
+  const args = Array.isArray(cmd?.args) ? cmd.args.map(String) : [];
+  const parts = [bin];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (i === 1 && args[0] === '-p') {
+      parts.push('<prompt>');
+    } else if (/\s/.test(arg)) {
+      parts.push(JSON.stringify(arg));
+    } else {
+      parts.push(arg);
+    }
+  }
+  return parts.filter(Boolean).join(' ').slice(0, 500);
+}
+
+async function collectGitChanges(dir, beforeHead, afterHead) {
+  if (!beforeHead || !afterHead || beforeHead === afterHead) {
+    return { changedFiles: [], diffStat: '', commits: [] };
+  }
+  try {
+    const range = `${beforeHead}..${afterHead}`;
+    const [nsRes, statRes, logRes] = await Promise.all([
+      runFile('git', ['-C', dir, 'diff', '--name-status', range], { timeout: 5000, maxBuffer: 256_000 }),
+      runFile('git', ['-C', dir, 'diff', '--shortstat', range], { timeout: 5000 }),
+      runFile('git', ['-C', dir, 'log', '--format=%H%x09%s', range], { timeout: 5000, maxBuffer: 128_000 }),
+    ]);
+    const changedFiles = String(nsRes.stdout || '').trim().split(/\r?\n/).filter(Boolean).slice(0, 80).map((line) => {
+      const parts = line.split('\t');
+      return {
+        status: String(parts[0] || '').trim().slice(0, 12),
+        path: parts.slice(1).join(' → ').trim().slice(0, 300),
+      };
+    }).filter((item) => item.path);
+    const commits = String(logRes.stdout || '').trim().split(/\r?\n/).filter(Boolean).slice(0, 8).map((line) => {
+      const idx = line.indexOf('\t');
+      return {
+        sha: (idx >= 0 ? line.slice(0, idx) : line).trim().slice(0, 40),
+        subject: (idx >= 0 ? line.slice(idx + 1) : '').trim().slice(0, 200),
+      };
+    });
+    return { changedFiles, diffStat: String(statRes.stdout || '').trim().slice(0, 200), commits };
+  } catch (err) {
+    return { changedFiles: [], diffStat: '', commits: [], error: `采集改动失败：${err.message}`.slice(0, 200) };
+  }
+}
+
+async function syncWorktreeToRemote(worktreePath, sourceBranch) {
+  const branch = String(sourceBranch || '').trim();
+  if (!worktreePath) return { ok: false, message: `本机未找到分支 ${branch} 对应的 worktree，请先准备 worktree` };
+  if (!isValidBranchName(branch)) return { ok: false, message: `分支名不合法：${branch}` };
+  let dirty;
+  try {
+    dirty = await gitDirtyStatus(worktreePath);
+  } catch (err) {
+    return { ok: false, message: `读取 worktree 状态失败：${err.message}` };
+  }
+  if (dirty) {
+    const preview = describeDirtyPreview(dirty.split(/\r?\n/));
+    return { ok: false, message: `worktree 存在未提交改动，不能自动同步，请先清理：${worktreePath}${preview ? `（${preview}）` : ''}` };
+  }
+  let remotes = [];
+  try {
+    const { stdout } = await runFile('git', ['-C', worktreePath, 'remote'], { timeout: 5000 });
+    remotes = String(stdout || '').split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+  } catch {}
+  if (!remotes.length) return { ok: false, message: 'worktree 未配置 git remote' };
+  const ordered = [...new Set(['origin', 'gitlab', ...remotes].filter((name) => remotes.includes(name)))];
+  let fetchedSha = '';
+  let lastErr = '';
+  for (const remote of ordered) {
+    try {
+      await runFile('git', ['-C', worktreePath, 'fetch', '--no-tags', remote, `refs/heads/${branch}`], {
+        timeout: 60_000,
+        maxBuffer: 512_000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
+      const { stdout } = await runFile('git', ['-C', worktreePath, 'rev-parse', 'FETCH_HEAD'], { timeout: 5000 });
+      const sha = String(stdout || '').trim();
+      if (/^[0-9a-f]{40}$/i.test(sha)) {
+        fetchedSha = sha;
+        break;
+      }
+    } catch (err) {
+      const detail = String(err && err.stderr ? err.stderr : (err && err.message) || '')
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .pop() || 'fetch 失败';
+      lastErr = `${remote}: ${detail.trim()}`.slice(0, 240);
+    }
+  }
+  if (!fetchedSha) {
+    return { ok: false, message: `无法从远端获取分支 ${branch}${lastErr ? `（${lastErr}）` : ''}` };
+  }
+  try {
+    await runFile('git', ['-C', worktreePath, 'reset', '--hard', fetchedSha], { timeout: 30_000, maxBuffer: 256_000 });
+    const after = await gitHeadSha(worktreePath);
+    return { ok: true, headSha: after, path: worktreePath, message: '已同步到远端最新提交' };
+  } catch (err) {
+    const detail = String(err && err.stderr ? err.stderr : (err && err.message) || '').trim().slice(0, 240) || 'reset 失败';
+    return { ok: false, message: `重置 worktree 失败：${detail}` };
+  }
+}
+
+function executeCommand(bin, args, { cwd, env, timeoutMs, onProgress, onStart, shouldAbort }) {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (typeof onStart === 'function') {
+      try { onStart(child); } catch {}
+    }
     let combined = '';
     let timedOut = false;
     let cancelled = false;
@@ -441,7 +678,8 @@ async function startRunner() {
   const timeoutMs = Math.max(60_000, parseInt(process.env.RUNNER_TIMEOUT_MS || String(20 * 60_000), 10) || 20 * 60_000);
   const runnerName = (process.env.RUNNER_NAME || os.hostname() || 'mac-runner').trim();
   const agyMode = (process.env.AGY_MODE || 'auto').trim();
-  const claudePermissionMode = (process.env.CLAUDE_PERMISSION_MODE || 'auto').trim();
+  const claudePermissionMode = (process.env.CLAUDE_PERMISSION_MODE || 'dontAsk').trim();
+  const claudeAllowedTools = (process.env.CLAUDE_ALLOWED_TOOLS || DEFAULT_CLAUDE_ALLOWED_TOOLS).trim();
 
   if (!repos.length) {
     console.error('[runner] 未配置 RUNNER_REPOS（或 WORKBENCH_REPOS），无法定位本机 worktree。');
@@ -462,6 +700,7 @@ async function startRunner() {
   console.log(`[runner] 监控仓库: ${repos.join(', ')}`);
   console.log(`[runner] 可用执行器: ${capabilities.join(', ') || '无'} (agy=${cliBins.agy || '未找到'}, claude=${cliBins.claude || '未找到'})`);
   console.log(`[runner] 初始模型: claude=${availableModels.claude.length} 个（agy 模型列表正在后台探测）`);
+  console.log(`[runner] claude 权限模式: ${claudePermissionMode}${claudePermissionMode === 'dontAsk' ? '（允许工具: ' + claudeAllowedTools + '）' : ''}`);
 
   const WORKTREE_CACHE_TTL = 60_000;
   const processStartedAt = new Date().toISOString();
@@ -487,6 +726,84 @@ async function startRunner() {
     console.error(`[runner] 上报结果失败: ${err.message}`);
   });
 
+  async function handleWorktreeRequests(requests) {
+    if (!Array.isArray(requests) || !requests.length) return;
+    const root = process.env.RUNNER_WORKTREE_ROOT
+      ? path.resolve(process.env.RUNNER_WORKTREE_ROOT)
+      : undefined;
+    for (const request of requests) {
+      const requestId = String(request.requestId || '');
+      const branch = String(request.sourceBranch || '').trim();
+      let result;
+      try {
+        result = await prepareWorktreeForBranch(repos, branch, { root });
+      } catch (err) {
+        result = { ok: false, message: err.message };
+      }
+      if (result.ok) {
+        console.log(`[runner] 已准备 worktree ${branch} -> ${result.path}`);
+        cachedTrees = null;
+        cachedTreesAt = 0;
+      } else {
+        console.warn(`[runner] 准备 worktree 失败 ${branch}: ${result.message}`);
+      }
+      try {
+        await requestJson(dashboardUrl, '/api/review-loop/runner/worktree-result', {
+          method: 'POST',
+          token,
+          body: {
+            key: request.key,
+            requestId,
+            ok: result.ok,
+            path: result.path || '',
+            message: result.message || '',
+          },
+        });
+      } catch (err) {
+        console.error(`[runner] 回报 worktree 结果失败: ${err.message}`);
+      }
+    }
+    await getWorktrees({ force: true });
+  }
+
+  async function handleWorktreeSyncRequests(requests) {
+    if (!Array.isArray(requests) || !requests.length) return;
+    for (const request of requests) {
+      const requestId = String(request.requestId || '');
+      const branch = String(request.sourceBranch || '').trim();
+      let result;
+      try {
+        const trees = await getWorktrees({ force: true });
+        result = await syncWorktreeToRemote(trees.get(branch), branch);
+      } catch (err) {
+        result = { ok: false, message: err.message };
+      }
+      if (result.ok) {
+        console.log(`[runner] 已同步 worktree ${branch} -> ${result.headSha || ''} (${result.path})`);
+        cachedTrees = null;
+        cachedTreesAt = 0;
+      } else {
+        console.warn(`[runner] 同步 worktree 失败 ${branch}: ${result.message}`);
+      }
+      try {
+        await requestJson(dashboardUrl, '/api/review-loop/runner/worktree-sync-result', {
+          method: 'POST',
+          token,
+          body: {
+            key: request.key,
+            requestId,
+            ok: result.ok,
+            headSha: result.headSha || '',
+            message: result.message || '',
+          },
+        });
+      } catch (err) {
+        console.error(`[runner] 回报 worktree 同步结果失败: ${err.message}`);
+      }
+    }
+    await getWorktrees({ force: true });
+  }
+
   const sendHeartbeat = async ({ includeWorktrees = true, forceWorktrees = false } = {}) => {
     const trees = includeWorktrees ? await getWorktrees({ force: forceWorktrees }) : null;
     const payload = {
@@ -506,29 +823,64 @@ async function startRunner() {
       token,
       body: payload,
     });
-    return { trees, control: res.control || {} };
+    const control = res.control || {};
+    if (!busyJobId && Array.isArray(control.worktreeRequests) && control.worktreeRequests.length) {
+      await handleWorktreeRequests(control.worktreeRequests);
+    }
+    if (!busyJobId && Array.isArray(control.worktreeSyncRequests) && control.worktreeSyncRequests.length) {
+      await handleWorktreeSyncRequests(control.worktreeSyncRequests);
+    }
+    return { trees, control };
   };
 
   async function runJob(job, trees) {
     busyJobId = job.jobId;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const runStartedMs = Date.now();
+    const runStartedAt = new Date(runStartedMs).toISOString();
+    const logPath = path.join(logDir, `mr-${job.iid}-${stamp}.log`);
+    const writeJobLog = (text) => {
+      try { fs.writeFileSync(logPath, text); } catch {}
+    };
+    const baseRun = () => ({
+      startedAt: runStartedAt,
+      finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - runStartedMs,
+      logPath,
+    });
     const worktreePath = trees.get(job.sourceBranch);
     if (!worktreePath) {
+      const reason = `本机未找到分支 ${job.sourceBranch} 对应的 worktree，请在「自动收敛」控制台点击「准备 worktree」，或先在本地检出该分支`;
+      const logText = `[${new Date().toISOString()}] [no_worktree] ${reason}\n`;
+      writeJobLog(logText);
+      console.warn(`[runner] 暂停 !${job.iid}: ${reason}（日志 ${logPath}）`);
       await report({
         jobId: job.jobId,
         phase: 'done',
         status: 'paused',
-        reason: `本机未找到分支 ${job.sourceBranch} 对应的 worktree，请先检出该分支`,
+        blocker: 'no_worktree',
+        reason,
+        logTail: logText,
+        run: baseRun(),
       });
       return;
     }
 
     const dirty = await gitDirtyStatus(worktreePath);
     if (dirty) {
+      const preview = describeDirtyPreview(dirty.split(/\r?\n/));
+      const reason = `worktree (${worktreePath}) 存在未提交改动，已安全暂停${preview ? `：${preview}` : ''}`;
+      const logText = `[${new Date().toISOString()}] [dirty_worktree] ${reason}\n`;
+      writeJobLog(logText);
+      console.warn(`[runner] 暂停 !${job.iid}: ${reason}（日志 ${logPath}）`);
       await report({
         jobId: job.jobId,
         phase: 'done',
         status: 'paused',
-        reason: `worktree (${worktreePath}) 存在未提交改动，已安全暂停`,
+        blocker: 'dirty_worktree',
+        reason,
+        logTail: logText,
+        run: { ...baseRun(), worktreePath },
       });
       return;
     }
@@ -536,30 +888,70 @@ async function startRunner() {
     const beforeHead = await gitHeadSha(worktreePath);
     const htmlDir = path.join(worktreePath, 'html');
     const cwd = fs.existsSync(htmlDir) ? htmlDir : worktreePath;
-
-    let cmd;
-    try {
-      cmd = buildRunnerCommand(job, cliBins, { timeoutMs, agyMode, claudePermissionMode });
-    } catch (err) {
+    if (job.headSha && beforeHead && beforeHead !== job.headSha) {
+      const reason = `本地 worktree HEAD ${beforeHead.slice(0, 11)} 与远端 MR head ${job.headSha.slice(0, 11)} 不一致（远端分支已更新），请点击「同步 worktree 并继续」`;
+      const logText = `[${new Date().toISOString()}] [stale_worktree] ${reason}\n`;
+      writeJobLog(logText);
+      console.warn(`[runner] 暂停 !${job.iid}: ${reason}（日志 ${logPath}）`);
       await report({
         jobId: job.jobId,
         phase: 'done',
         status: 'paused',
-        reason: err.message,
+        blocker: 'stale_worktree',
+        reason,
+        logTail: logText,
+        run: { ...baseRun(), worktreePath, cwd, beforeHead, afterHead: beforeHead },
       });
       return;
     }
 
-    console.log(`[runner] 开始执行 !${job.iid} (round ${job.round}/${job.maxRounds}, runner=${cmd.runner}, cwd=${cwd})`);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const logPath = path.join(logDir, `mr-${job.iid}-${stamp}.log`);
+    let cmd;
+    try {
+      cmd = buildRunnerCommand(job, cliBins, { timeoutMs, agyMode, claudePermissionMode, claudeAllowedTools });
+    } catch (err) {
+      const logText = `[${new Date().toISOString()}] [runner_error] ${err.message}\n`;
+      writeJobLog(logText);
+      await report({
+        jobId: job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'runner_error',
+        reason: err.message,
+        logTail: logText,
+        run: { ...baseRun(), worktreePath, cwd, beforeHead },
+      });
+      return;
+    }
 
+    const command = describeRunnerCommand(cmd);
+    console.log(`[runner] 开始执行 !${job.iid} (round ${job.round}/${job.maxRounds}, runner=${cmd.runner}, cwd=${cwd})`);
+
+    let childPid = null;
+    let childStartedAt = runStartedAt;
     const execRes = await executeCommand(cmd.bin, cmd.args, {
       cwd,
       env: childEnv,
       timeoutMs,
+      onStart: (child) => {
+        childPid = child && child.pid ? child.pid : null;
+        childStartedAt = new Date().toISOString();
+        report({
+          jobId: job.jobId,
+          phase: 'progress',
+          event: 'started',
+          pid: childPid,
+          startedAt: childStartedAt,
+          worktreePath,
+          cwd,
+          command,
+          logPath,
+          runner: cmd.runner,
+          model: job.model || '',
+        });
+        console.log(`[runner] 已启动 AI 会话 !${job.iid} (pid=${childPid || '未知'}, runner=${cmd.runner}${job.model ? ', model=' + job.model : ''})`);
+      },
       onProgress: (logTail) => {
-        report({ jobId: job.jobId, phase: 'progress', logTail });
+        report({ jobId: job.jobId, phase: 'progress', pid: childPid, logTail });
       },
       shouldAbort: async () => {
         const hb = await sendHeartbeat({ includeWorktrees: false });
@@ -572,15 +964,34 @@ async function startRunner() {
     } catch {}
 
     const afterHead = await gitHeadSha(worktreePath).catch(() => beforeHead);
+    const dirtyAfter = await gitDirtyStatus(worktreePath).then((out) => Boolean(out)).catch(() => false);
+    const changes = await collectGitChanges(worktreePath, beforeHead, afterHead);
+    const runPayload = {
+      startedAt: childStartedAt,
+      finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - runStartedMs,
+      pid: childPid,
+      exitCode: execRes.exitCode,
+      beforeHead,
+      afterHead,
+      worktreePath,
+      cwd,
+      command,
+      logPath,
+      dirtyAfter,
+      ...changes,
+    };
     if (execRes.cancelled) {
       await report({
         jobId: job.jobId,
         phase: 'done',
         status: 'paused',
+        blocker: 'cancelled',
         reason: '已在看板手动中止当前任务',
         headSha: afterHead,
         exitCode: execRes.exitCode,
         logTail: execRes.output.slice(-8000),
+        run: runPayload,
       });
       return;
     }
@@ -589,10 +1000,12 @@ async function startRunner() {
         jobId: job.jobId,
         phase: 'done',
         status: 'paused',
+        blocker: 'timeout',
         reason: `执行超过 ${Math.round(timeoutMs / 60_000)} 分钟超时终止，日志见 ${logPath}`,
         headSha: afterHead,
         exitCode: execRes.exitCode,
         logTail: execRes.output.slice(-8000),
+        run: runPayload,
       });
       return;
     }
@@ -609,6 +1022,7 @@ async function startRunner() {
       ...parsed,
       exitCode: execRes.exitCode,
       logTail: execRes.output.slice(-8000),
+      run: runPayload,
     });
   }
 
@@ -673,4 +1087,12 @@ module.exports = {
   buildSingleRoundPrompt,
   buildRunnerCommand,
   parseLoopResult,
+  isValidBranchName,
+  worktreeTargetPath,
+  prepareWorktreeForBranch,
+  describeRunnerCommand,
+  collectGitChanges,
+  syncWorktreeToRemote,
+  summarizeDirtyEntries,
+  gitDirtyStatus,
 };

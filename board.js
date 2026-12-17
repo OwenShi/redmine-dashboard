@@ -87,6 +87,7 @@ function dashboard() {
     _mrIndex: null,
     openMenu: '',
     menuIndex: -1,
+    shortcutsOpen: false,
     drawerKey: '',
     board: { groups: [], projects: [], statusCounts: {}, attentionCounts: {}, total: 0, linked: 0 },
     attentionShortcuts: [
@@ -116,9 +117,20 @@ function dashboard() {
     collapsedColumns: JSON.parse(localStorage.getItem('rb_collapsed_columns') || '{}'),
     defaultCollapsedStatuses: ['resolved', 'resolve', 'testable'],
 
-    get loading() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].loading; },
-    get syncing() { return this.tab === 'workbench' ? this.wb.loading : this.viewRequests[this.tab].syncing; },
-    get error() { return this.viewRequests[this.tab]?.error || ''; },
+    get loading() {
+      if (this.tab === 'workbench') return this.wb.loading;
+      if (this.tab === 'loop') return false;
+      return this.viewRequests[this.tab]?.loading || false;
+    },
+    get syncing() {
+      if (this.tab === 'workbench') return this.wb.loading;
+      if (this.tab === 'loop') return false;
+      return this.viewRequests[this.tab]?.syncing || false;
+    },
+    get error() {
+      if (this.tab === 'loop') return this.wb.reviewLoop.error || '';
+      return this.viewRequests[this.tab]?.error || '';
+    },
 
     async init() {
       if (location.protocol === 'file:') return;
@@ -141,6 +153,10 @@ function dashboard() {
       if (t === 'recent' && !this.recent && !this.syncing) this.loadRecent();
       if (t === 'board' && !this.overview && !this.syncing) this.loadOverview();
       if (t === 'workbench' && !this.wb.fetchedAt && !this.syncing) this.refreshWorkbench();
+      if (t === 'loop' && this.hasWorkbench) {
+        this.loadReviewLoopState();
+        this.scheduleReviewLoopRefresh();
+      }
     },
 
     updateDashboardProjection() {
@@ -206,6 +222,7 @@ function dashboard() {
     refreshAll(force) {
       if (this.syncing) return;
       if (this.tab === 'workbench') return this.refreshWorkbench(force);
+      if (this.tab === 'loop') return this.loadReviewLoopState();
       this.loadMrs(force);
       if (this.hasWorkbench) this.loadReviewLoopState();
       if (this.tab === 'recent') this.loadRecent(force);
@@ -252,6 +269,11 @@ function dashboard() {
     globalKeys(e) {
       if (e.isComposing) return;
       if (e.key === 'Escape') {
+        if (this.shortcutsOpen) {
+          e.preventDefault();
+          this.closeShortcuts();
+          return;
+        }
         if (this.openMenu) {
           e.preventDefault();
           this.closeMenu();
@@ -263,14 +285,19 @@ function dashboard() {
           return;
         }
       }
-      if (this.ciModal || this.wb.searchOpen || this.wb.copyFallback || this.openMenu || this.drawerKey) return;
+      if (this.ciModal || this.wb.searchOpen || this.wb.copyFallback || this.openMenu || this.drawerKey || this.shortcutsOpen) return;
       if (this.hasWorkbench && e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey) {
         e.preventDefault();
         this.openWorkbenchSearch();
         return;
       }
       const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        this.openShortcuts();
+        return;
+      }
       if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const target = this.tab === 'workbench' ? this.$refs.wbSearchFilter : this.$refs.search;
         if (!target) return;
@@ -288,6 +315,19 @@ function dashboard() {
           this.stepWorkbench(-1);
         }
       }
+    },
+
+    openShortcuts() {
+      this._shortcutsPrev = document.activeElement;
+      this.openMenu = '';
+      this.shortcutsOpen = true;
+      this.$nextTick(() => this.$refs.shortcutsClose?.focus());
+    },
+    closeShortcuts() {
+      this.shortcutsOpen = false;
+      const prev = this._shortcutsPrev;
+      this._shortcutsPrev = null;
+      if (prev && typeof prev.focus === 'function' && prev.isConnected) prev.focus();
     },
 
     // ── 自定义 Dropdown 控制器 ──
@@ -981,6 +1021,20 @@ function dashboard() {
       const t1 = main ? this.formatSyncTime(main.fetchedAt) : '—';
       const t2 = this.mrStatus ? this.formatSyncTime(this.mrStatus.fetchedAt) : '—';
       return '同步 ' + t1 + (t2 !== '—' ? ' · MR ' + t2 : '');
+    },
+    get footerSyncLabel() {
+      const at = this.tab === 'workbench' ? this.wb?.fetchedAt
+        : this.tab === 'loop' ? this.wb?.reviewLoop?.fetchedAt
+        : this.tab === 'recent' ? this.recent?.fetchedAt
+        : this.overview?.fetchedAt;
+      const t = this.formatSyncTime(at, '—');
+      if ((this.tab === 'board' || this.tab === 'recent') && this.mrStatus?.fetchedAt) {
+        return t + ' · MR ' + this.formatSyncTime(this.mrStatus.fetchedAt, '—');
+      }
+      return t;
+    },
+    get footerSyncTitle() {
+      return '数据截止时间：' + this.footerSyncLabel;
     },
   };
   return Object.defineProperties(dashboardState, Object.getOwnPropertyDescriptors(workbench()));

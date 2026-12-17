@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DevFlow 研发工作台 · 视觉 / 交互 / 业务审计报告</title>
+<style>
+  :root{
+    --bg:#0b0c0f; --panel:#121418; --panel-2:#171a20; --line:#252a33; --line-soft:#1c2027;
+    --text:#e8eaee; --dim:#9ba1ac; --mute:#6b7280; --accent:#d9a441; --bad:#e5625a; --good:#4f9e6a; --info:#5b8fd9;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.75 var(--sans);-webkit-font-smoothing:antialiased}
+  .layout{display:grid;grid-template-columns:228px minmax(0,1fr);max-width:1240px;margin:0 auto;gap:0}
+  nav{position:sticky;top:0;height:100vh;padding:32px 20px;border-right:1px solid var(--line-soft);overflow:auto}
+  nav .brand{font:600 13px var(--mono);letter-spacing:.04em;color:var(--dim);margin-bottom:22px}
+  nav a{display:block;padding:5px 0;color:var(--mute);text-decoration:none;font-size:13px}
+  nav a:hover{color:var(--text)}
+  nav a.sub{padding-left:12px;font-size:12px}
+  main{padding:48px 48px 96px;min-width:0}
+  h1{font-size:30px;line-height:1.3;font-weight:650;letter-spacing:-.01em;margin:0 0 8px}
+  h2{font-size:20px;font-weight:640;margin:56px 0 14px;letter-spacing:-.01em;padding-top:16px;border-top:1px solid var(--line-soft)}
+  h3{font-size:15px;font-weight:620;margin:28px 0 8px}
+  h4{font-size:13px;font-weight:600;margin:18px 0 6px;color:var(--dim)}
+  p{margin:8px 0;color:#c9ced6}
+  .lede{color:var(--dim);font-size:15px;max-width:70ch}
+  .meta{font:12px var(--mono);color:var(--mute);margin-top:14px}
+  code,kbd{font-family:var(--mono);font-size:.88em;background:var(--panel-2);border:1px solid var(--line-soft);border-radius:4px;padding:1px 5px;color:#d5dae2}
+  a{color:#e3b45c}
+  ul,ol{padding-left:20px;margin:8px 0;color:#c9ced6}
+  li{margin:4px 0}
+  strong{color:#f3f5f8;font-weight:620}
+  figure{margin:18px 0 22px}
+  figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px;background:#000}
+  figcaption{font-size:12px;color:var(--mute);margin-top:7px;line-height:1.6}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .card{background:var(--panel);border:1px solid var(--line-soft);border-radius:8px;padding:16px 18px;margin:14px 0}
+  .card h3{margin-top:0}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th{text-align:left;font-weight:600;color:var(--dim);border-bottom:1px solid var(--line);padding:8px 10px 8px 0;font-size:12.5px}
+  td{padding:9px 10px 9px 0;border-bottom:1px solid var(--line-soft);vertical-align:top;color:#c9ced6}
+  td:first-child{color:var(--text)}
+  .sev{font:600 11px var(--mono);letter-spacing:.05em;white-space:nowrap}
+  .sev.p0{color:#f08980}.sev.p1{color:#e3b45c}.sev.p2{color:#8ea4c4}
+  .k{font:12.5px var(--mono);color:var(--dim);white-space:nowrap}
+  .pill{display:inline-block;font:11px var(--mono);padding:1px 6px;border:1px solid var(--line);border-radius:4px;color:var(--dim)}
+  .quote{border-left:2px solid var(--line);padding:2px 0 2px 14px;margin:12px 0;color:var(--dim);font-size:13.5px}
+  pre{margin:10px 0;padding:12px 14px;background:var(--panel);border:1px solid var(--line-soft);border-radius:6px;overflow:auto;font:12.5px/1.6 var(--mono);color:#cfd5de}
+  pre .c{color:#62707f}
+  pre .a{color:#e3b45c}
+  .kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 6px}
+  .kpi div{background:var(--panel);border:1px solid var(--line-soft);border-radius:8px;padding:12px 14px}
+  .kpi b{display:block;font:600 22px/1.2 var(--mono);color:#f3f5f8}
+  .kpi span{font-size:12px;color:var(--mute)}
+  .todo{list-style:none;padding:0}
+  .todo li{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--line-soft)}
+  .todo .n{font:600 11px var(--mono);color:var(--mute);padding-top:4px;min-width:46px}
+  details{margin:8px 0}
+  summary{cursor:pointer;color:var(--dim);font-size:13px}
+  summary:hover{color:var(--text)}
+  /* ── 前后对比原型（刻意用中性面，验证"无左色条"方案）── */
+  .cmp{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0 6px}
+  .cmp .side{border:1px solid var(--line-soft);border-radius:10px;background:#0f1114;padding:16px;min-height:168px}
+  .cmp .tag{font:600 10.5px var(--mono);letter-spacing:.08em;color:var(--mute);margin-bottom:12px;text-transform:uppercase}
+  /* BEFORE：原 .wb-focus */
+  .before-focus{margin:0;padding:9px 12px;border-left:3px solid #ffaaa4;border-radius:7px;background:rgba(240,106,100,.12);color:#ffaaa4}
+  .before-focus .l{font-size:11px;color:#ffaaa4;margin:0}
+  .before-focus strong{display:block;color:#e9edf3;font-size:13.5px;margin:2px 0 4px}
+  .before-focus .more{font-size:12px;color:#9aa5b1}
+  .before-focus button{float:right;margin-top:-26px;padding:4px 9px;border:1px solid #ffaaa4;border-radius:6px;background:transparent;color:#ffaaa4;font-size:12px}
+  /* AFTER：中性面 + 语义仅落在小点与文字 */
+  .after-focus{margin:0;padding:12px 14px;border:1px solid #21262e;border-radius:8px;background:#14171c;display:grid;gap:8px}
+  .after-focus .row{display:flex;align-items:center;gap:10px}
+  .after-focus .dot{width:7px;height:7px;border-radius:50%;background:#e5625a;flex:none}
+  .after-focus .l{font-size:11.5px;color:#7d8590;margin:0;letter-spacing:.02em}
+  .after-focus strong{font-size:14px;color:#eef0f3;font-weight:600}
+  .after-focus .more{font-size:12px;color:#8b929d;margin:0;padding-left:17px}
+  .after-focus .act{margin-left:auto;padding:5px 10px;border:1px solid #2c323c;border-radius:6px;background:transparent;color:#d5dae2;font-size:12px}
+  .note{font-size:12px;color:var(--mute);margin-top:8px}
+  footer{margin-top:70px;padding-top:18px;border-top:1px solid var(--line-soft);font:11.5px var(--mono);color:var(--mute)}
+  @media (max-width: 900px){
+    .layout{display:block}
+    nav{display:none}
+    main{padding:28px 18px 64px}
+    .grid2,.cmp,.kpi{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">DEVFLOW · AUDIT</div>
+  <a href="#tldr">0. 结论</a>
+  <a href="#method">1. 巡检方法</a>
+  <a href="#visual">2. 视觉诊断（AI 味）</a>
+  <a class="sub" href="#v1">2.1 「下一步」色块</a>
+  <a class="sub" href="#v2">2.2 标签与字号通胀</a>
+  <a class="sub" href="#v3">2.3 颜色的语义过载</a>
+  <a class="sub" href="#v4">2.4 卡片嵌套与边框</a>
+  <a class="sub" href="#v5">2.5 等宽字体与中英混排</a>
+  <a class="sub" href="#v6">2.6 看板信息密度</a>
+  <a href="#ref">3. 优秀设计参考</a>
+  <a href="#interact">4. 交互诊断</a>
+  <a href="#biz">5. 业务与架构诊断</a>
+  <a href="#plan">6. 改造路线图</a>
+  <a class="sub" href="#theme">6.5 主题改造落地记录</a>
+  <a class="sub" href="#p0copy">6.6 P0 文案层收尾与 177 部署</a>
+  <a class="sub" href="#p0design">6.7 P0 组件合并与字号收口</a>
+  <a class="sub" href="#p0collapse">6.8 看板折叠列横排胶囊</a>
+  <a href="#appendix">附录：实测数据</a>
+</nav>
+<main>
+
+<h1>DevFlow 研发工作台 · 视觉 / 交互 / 业务审计报告</h1>
+<p class="lede">对象：<code>http://172.16.3.177:7788/</code>（页脚版本 <code>b1216.9</code>，本地工作区另有 10 个未提交修改的文件）。方法：真实 Chromium 124 全页巡检 + 计算样式普查 + 接口计时 + 键盘/触屏交互实测 + 联网设计案例比对。</p>
+<div class="meta">2026-12-16 · 1600×1000 / 1440 / 1366×768 / 1920×1000 / 390×844 五个视口 · 4 个标签页 · 22 项单测全通过</div>
+
+<h2 id="tldr">0. 结论</h2>
+<div class="card">
+<p><strong>产品的信息价值是够的，问题几乎全部出在“表达层”而不是“数据层”。</strong> 当前界面把「工作台 + 看板 + 自动收敛 + 近期动态」四个视图做成了四套并行的视觉语言：同一件事（下一步做什么 / AI 托管到什么阶段）在工作台和自动收敛两页用两套组件、两种语气，且都带 2023 年代 AI 生成 UI 的典型指纹 —— <strong>彩色左边框提示块、彩色浅底、成串胶囊标签、10–11px 小字、等宽字体当装饰</strong>。这正是你圈出来的那处边框。</p>
+<ol>
+<li><strong>视觉</strong>：最“AI 味”的不是配色，而是 <em>系统性的冗余信号</em>。一个列表项平均 2.2 个、最多 5 个标签；841 个可见节点里 355 个是 11px，292 个文本节点 ≤11.5px；全站 10 种圆角、3 种左色条宽度（2 / 2.5 / 3px，共 8 处）、20+ 个语义色相。色彩本来用于标记“异常”，现在装饰也在用同一批颜色，信号被稀释成噪音。</li>
+<li><strong>交互</strong>：有亮点（<code>j/k</code>、<code>/</code>、<code>⌘K</code>、焦点环清晰、轮询在后台暂停），但有 4 个硬伤：移动端没有返回路径；标签页/筛选不进 URL，刷新即丢且无法分享；首屏被 <code>/api/overview</code> 冷启动阻塞（实测 <strong>9.0s</strong>）；自动补查的 toast 会覆盖“复制上下文”的反馈。</li>
+<li><strong>业务</strong>：「自动收敛」是工作台的子集，却被提升为一级标签页，还把 Token/模型设置塞在列表下方，运维配置混进日常操作流。同一个“On Hold 工单是否算逾期”在工作台和看板走了两套口径（看板标红，工作台当等待）。建议收敛为三页：<strong>工作台（含 AI 托管泳道）、看板（改为版本内表格/单列集合）、近期动态</strong>，并统一逾期与“下一步”的判定源。</li>
+</ol>
+<p class="note">建议的下一步：先做第 6 节的 P0（约 1 天改动，纯 CSS + 少量模板，零后端风险），视觉能消掉 70% 的 AI 味；P1 再做交互与数据结构。P0 的样式片段已附在文内，可直接套用。</p>
+</div>
+
+<h2 id="method">1. 巡检方法</h2>
+<ul>
+<li><strong>真实渲染巡检</strong>：Playwright 驱动本机 Chrome for Testing 无头模式，依次加载工作台、自动收敛、看板、近期动态，在 1600×1000 / 1440 / 1366×768 / 1920×1000 / 390×844 下全页截图并输出每页布局盒模型、滚动高度、溢出检测（5 个视口均无横向溢出）。</li>
+<li><strong>样式普查</strong>：对 841 个可见元素读取计算样式，统计字号、圆角、前景色、背景色、边框、字体族、<code>border-left</code> 宽度、渐变/阴影/毛玻璃计数，并做了 WCAG 对比度抽样（含合成后背景色）。</li>
+<li><strong>交互实测</strong>：鼠标点击列表行/标签页/弹层、键盘 <code>/</code>、<code>⌘K</code>、<code>Esc</code>、<code>Tab</code>、<code>j/k</code>，移动端触屏点击与滚动定位，以及刷新后状态保持、自定义视图持久化、toast 竞态。</li>
+<li><strong>接口与负载</strong>：记录首屏 33 个 <code>/api/*</code> 请求的耗时与响应体大小，冷/热各测两轮；统计 <code>/api/review-loop/state</code> 的字段构成。</li>
+<li><strong>代码与测试</strong>：通读 <code>index.html</code>（1963 行）、<code>workbench.js</code>（1996 行）、<code>board.js</code>、<code>workbench.css</code> / <code>board.css</code>、<code>server.js</code> / <code>review-loop-server.js</code> / <code>workbench-server.js</code> 的路由与热点函数；运行 <code>node --test tests/review-loop.test.js</code>，22/22 通过。</li>
+</ul>
+
+<figure>
+  <img src="assets/desktop-1600-initial.png" alt="工作台初始视图 1600×1000">
+  <figcaption>图 1 · 工作台初始视图（1600×1000）。左栏队列 + 右栏详情；右侧顶部同时存在 状态点、状态标签、红色逾期、进度条、更新时间、指派人、分支、红色「下一步」块、MR 卡片、AI 结论条共 7 类视觉信号。</figcaption>
+</figure>
+
+<h2 id="visual">2. 视觉诊断：哪些地方“AI 味”很重</h2>
+
+<h3 id="v1">2.1 「下一步」色块（你圈出的那处）—— 教科书级 AI 指纹</h3>
+<figure>
+  <img src="assets/zoom-focus.png" alt=".wb-focus 组件 2x 特写">
+  <figcaption>图 2 · <code>.wb-focus</code> 2x 特写。计算样式：<code>border-left: 3px solid rgb(255,170,164)</code>、<code>background: rgba(240,106,100,.12)</code>、<code>border-radius: 7px</code>，操作按钮做同色描边。</figcaption>
+</figure>
+<p>这套组合——“浅彩色底 + 3px 彩色左条 + 同色描边按钮 + 小号全大写式 kicker”——是近三年 AI 生成仪表盘最稳定的指纹之一。有设计师对 1590 个 Show HN 页面做过统计，直言「彩色左边框卡片是 AI 生成设计最可靠的标志，就像破折号之于文本」；同一份清单也点名了“徽章过载、标题挂 emoji、半通过对比度的暗色正文、用等宽字体当装饰”。四个特征在本页全部命中。</p>
+<p>更关键的是 <strong>它和同一产品的另一个「结论」组件互相矛盾</strong>：自动收敛页的 <code>.lp-conclusion</code> 已经是克制的 <code>1px</code> 边框 + 背景底 + 8px 圆角，没有左色条、没有彩底，可读性反而更好。同一个概念（当前结论 / 下一步）两套外观，说明设计语言没有统一。</p>
+
+<p class="note">该方案已在本轮主题改造中落地（实际实现见 <a href="#theme">6.5 节</a>，与下文原型略有差异：保留「下一步」小字与按钮的红色语义，背景不改红）。</p>
+<h4>改后原型：中性面 + 语义只落在 7px 状态点与一行文字</h4>
+<div class="cmp">
+  <div class="side">
+    <div class="tag">现在</div>
+    <div class="before-focus">
+      <p class="l">下一步</p>
+      <strong>!41044 有冲突</strong>
+      <button>打开冲突 MR</button>
+      <div class="more">▸ 其他状态 2</div>
+    </div>
+    <p class="note">彩底 + 左条 + 彩框按钮，情绪强、信息弱；红底红字让整块区域像报错。</p>
+  </div>
+  <div class="side">
+    <div class="tag">建议</div>
+    <div class="after-focus">
+      <div class="row"><span class="dot"></span><p class="l">待处理 · 合并冲突</p><button class="act">打开冲突 MR</button></div>
+      <div class="row"><strong>解决 !41044 的冲突后合入</strong></div>
+      <p class="more">另有 2 项：已逾期 4 天、CI 通过待合入</p>
+    </div>
+    <p class="note">中性面，红色只出现在 7px 圆点；文案改成动作句；按钮退回中性描边。</p>
+  </div>
+</div>
+<pre><span class="c">/* 替换 workbench.css:388-413 的 .wb-focus 系列 */</span>
+.wb-focus {
+  margin: 0 17px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+}
+.wb-focus-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); }
+.wb-focus[data-tone="danger"]  .wb-focus-dot { background: var(--bad); }
+.wb-focus[data-tone="waiting"] .wb-focus-dot { background: var(--teal); }
+.wb-focus-label { font-size: 11.5px; color: var(--mute); letter-spacing: .02em; }
+.wb-focus strong { color: var(--text); font-size: 14px; font-weight: 600; }
+.wb-focus-button {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);          <span class="c">/* 不再跟随语义色 */</span>
+  font-size: 12px; text-decoration: none; cursor: pointer;
+}
+.wb-focus-button:hover { border-color: rgba(255,255,255,.22); background: rgba(255,255,255,.04); }</pre>
+<p>同时把模板里 <code>&lt;p class="wb-focus-label"&gt;</code> 前面加一个 <code>&lt;span class="wb-focus-dot"&gt;</code>，把 <code>其他状态 N</code> 的文案改成列出后 N-1 项的摘要（现在点开才有内容，收起时完全没有信息量）。<code>wb-row::before</code> 的 2px 行首条同理：建议只保留 <code>danger</code> 一档，<code>warn</code> 档去掉，选中态已经用 <code>inset 2px 0 0</code> 表达，三套竖条堆在同一个像素列上，视觉互相打架。</p>
+
+<h3 id="v2">2.2 标签与字号通胀</h3>
+<figure>
+  <img src="assets/crop-queue.png" alt="左栏队列局部">
+  <figcaption>图 3 · 队列行局部。每行同时出现：标题、相对时间、编号、项目·版本、角色标签、状态标签、“+N”计数标签。实测平均 2.2 个、最多 5 个胶囊/行。</figcaption>
+</figure>
+<p>全页可见的胶囊类元素（<code>.wb-tag</code> / <code>.wb-meta-chip</code> / <code>.wb-role-label</code> / <code>.wb-branch-pill</code> / <code>.tracker-tag</code> / <code>.filter-chip</code>）共 <strong>243</strong> 个；标签前景色抽样 27 个里 14 个琥珀、9 个红、2 个青绿、2 个中性 —— 当一半标签都是同一个琥珀色，“琥珀”就不再表示任何东西。字号方面：841 个可见元素中 <strong>355 个是 11px</strong>、62 个是 10.5px，292 个叶子文本 ≤11.5px；正文层级（14px）只出现在 162 个节点。Linear 的设计规范明确把「14px 以下正文字号」列为反模式，原因是在暗色底下小字+中等灰会直接损失可读性。</p>
+<figure>
+  <img src="assets/crop-detail-top.png" alt="详情区顶部局部">
+  <figcaption>图 4 · 详情顶部：标题 → 项目·版本 → 一行 7 个元信息（类型/优先级/逾期/进度/更新时间/指派人）→ 分支条 → 「下一步」→ “Merge Request” 小节 → MR 卡片。纵向堆了 7 层容器，每层都有边框或底色。</figcaption>
+</figure>
+<div class="kpi">
+  <div><b>243</b><span>可见胶囊标签数</span></div>
+  <div><b>355</b><span>11px 字号元素（占 42%）</span></div>
+  <div><b>10</b><span>不同圆角取值</span></div>
+  <div><b>20+</b><span>语义色相（含 16 个状态色）</span></div>
+</div>
+<ul>
+<li><strong>建议</strong>：列表行只保留 <em>1 个</em>状态标签（要不要管）+ 1 个角色标签；其余信号（编号、时间、项目·版本）走无边框的次级文字。标签圆角统一 4px、填充统一“无边框 + 8% 底”，只有 danger 档允许有边框。</li>
+<li><strong>字号阶梯</strong>：把 10.5 / 11 / 11.5 / 12 / 12.5 / 13 / 13.5 / 14 / 15.5 / 16.5 十档收成四档：<code>12px</code> 元信息、<code>13px</code> 列表正文、<code>14px</code> 卡片标题、<code>16px</code> 详情标题。<code>.wb-row-time</code>（现 10.5px mono）提到 12px 并改用普通字重。</li>
+<li><strong>对比度</strong>：<code>--mute #75808d</code> 放在 <code>--surface-2 #171d27</code> 上是 <strong>4.21:1</strong>，低于 WCAG AA 对正文的 4.5:1（极限值，小字尤其吃亏）。把 <code>--mute</code> 提到 <code>#7f8b99</code>（约 4.9:1）即可过线，且几乎看不出色阶变化。</li>
+</ul>
+
+<h3 id="v3">2.3 颜色语义过载</h3>
+<p><code>--accent (#e8a848)</code> 现在同时承担：品牌标、激活的主标签页、主按钮、attention 类状态、参考号 <code>#151726</code>、<code>wb-link</code> 文本链接、<code>wb-focus</code> 默认态、vc 分支名 hover、filter-chip 激活态。一个强调色背 9 种语义，结果是眼睛在任何区域都看到琥珀，反而不突出。Linear 的做法是：强调色在每个视口里最多出现一次（section 头 / CTA / 激活态三选一），其余全是中性灰阶。</p>
+<figure>
+  <img src="assets/crop-detail-lower.png" alt="讨论区局部">
+  <figcaption>图 5 · 讨论卡片：AI 讨论用 2px 青色左边框，人类讨论用 2px 红色左边框 + 红底，正文里还嵌琥珀色行内代码。讨论本身又是 AI 评论，正文开头带 🟡 🔵 表情符号。</figcaption>
+</figure>
+<ul>
+<li><strong>统一原则</strong>：琥珀只保留给「主操作按钮 + 当前激活标签页 + 主链接」；参考号/分支/版本全部改中性等宽字；状态一律用「点 + 文字」，不铺底。</li>
+<li>讨论卡片的作者区分不需要左色条：用头部作者名（AI 用青、人用红）+ 一个小圆点即可；</li>
+<li>AI 评论里的 🟡🟢🔵 表情符号由原始讨论内容带入，建议在 <code>parseDiscussionSegments</code> 时把 <code>🟡 [逻辑]</code> 映射成 <code>&lt;span class="sev-tag"&gt;逻辑&lt;/span&gt;</code> 形式的文本徽标，保留信息、去掉 emoji 的廉价感。</li>
+</ul>
+
+<h3 id="v4">2.4 卡片嵌套与边框套娃</h3>
+<p>看详情区一张 MR 卡片的层级：<code>.wb-mr-card</code>（1px 边 + 10px 圆角 + surface-2）→ 内嵌 <code>.wb-loop-bar</code>（分隔线）→ <code>.wb-loop-v2</code> → <code>.wb-loop-hero</code>（1px 边 + 8px 圆角）→ <code>.wb-loop-session</code>（1px 边 + 3px 左条 + 8px 圆角）→ <code>.wb-loop-details</code> 折叠区 → <code>.wb-loop-run-row</code>（1px 边 + 5px 圆角）→ 讨论卡片（1px 边 + 2px 左条 + 7px 圆角）→ 行内代码（1px 边 + 4px 圆角）。<strong>七层圆角矩形套在一起</strong>，每层都靠边框和底色区分，而不是靠留白和字重。</p>
+<figure>
+  <img src="assets/crop-detail-mid.png" alt="MR 卡片局部">
+  <figcaption>图 6 · 同一张 MR 卡片里并存：AI 结论条、执行摘要条、技术细节折叠、第二条 MR 的讨论卡片。底部“其他状态 2”是原生 <code>&lt;details&gt;</code> 三角。</figcaption>
+</figure>
+<p><strong>建议</strong>：MR 卡片内去掉 <code>.wb-loop-bar</code> 的容器属性（改成纯分隔线），<code>.wb-loop-hero</code> 和 <code>.lp-conclusion</code> 合并为一个“结论行”组件（无边框、无底色，只有状态点 + 一行粗体 + 一行次要文字），<code>.wb-loop-session</code> 去边框改用左侧留白缩进。最多保留两层表面：页面 <code>--bg</code> 和卡片 <code>--surface</code>。</p>
+
+<h3 id="v5">2.5 等宽字体、页脚与中英混排</h3>
+<ul>
+<li><strong>等宽字体当装饰</strong>：148 个元素使用 mono，包括时间戳、版本号、页脚、文案标签、页码、品牌标 “DF”。等宽应该只给<em>需要对齐或复制的东西</em>（编号、分支名、命令、diff stat）。</li>
+<li><strong>页脚是开发者自白</strong>：一行里出现了 <code>本地缓存 60s / MR 120s</code>、<code>每 5 分钟自动同步</code>、<code>b1216.9</code>、<code>GitLab MR 108 条</code>、<code>Redmine 进行中 145 项</code>。缓存 TTL 和构建号是给开发者核对部署用的，不该占常驻界面——收进一个「关于/状态」popover 或只在 <code>?debug=1</code> 时展示；页脚只留：数据截止时间 + 手动刷新。</li>
+<li><strong>页头三重命名</strong>：「研发工作台 · 石文军 DEV-WH-Web-S」把产品名、人名、主机名塞进同一个 <code>h1</code>，副标题「DevFlow · Issue · MR · CI · AI 收敛」是 slogan 而不是信息。建议 <code>h1</code> 只留「研发工作台」，用户名放右侧头像菜单，主机名删掉（内网工具，机器名无消费场景）。</li>
+<li><strong>状态语言不一</strong>：看板列头是 <code>In Progress / On Hold / Testable / Resolved</code>（Redmine 英文原值），详情元信息是「已逾期 1 天 / 今天更新 / 指派」，标签页是中文。要么统一翻译状态名（维护一张映射表），要么全用英文——不能两种并排出现。</li>
+</ul>
+<figure>
+  <img src="assets/crop-header.png" alt="页头局部">
+  <figcaption>图 7 · 页头。左侧三重命名 + DF 琥珀方标；中间 4 个标签页，激活态是整块琥珀色填充，是页面里面积最大的彩色块（比所有告警都抢眼）。</figcaption>
+</figure>
+<p>激活标签页用 <code>background: var(--accent); color:#211708</code> 是大面积高饱和填充，视觉重量超过真正需要引起注意的错误。建议改为：中性 <code>--surface-3</code> 底 + 文字增亮，琥珀只保留给数字角标。</p>
+
+<h3 id="v6">2.6 看板（Board）信息密度与横向膨胀</h3>
+<figure>
+  <img src="assets/board-1920.png" alt="看板 1920 宽">
+  <figcaption>图 8 · 看板 1920×1000。可见 52 个状态列（29 个折叠），同一屏幕里 “In Progress / New / On Hold” 反复出现多次——因为列是按「版本 × 状态」重复渲染的，每个版本各自维护一套状态列。</figcaption>
+</figure>
+<figure>
+  <img src="assets/desktop-1600-board.png" alt="看板 1600 宽">
+  <figcaption>图 9 · 看板 1600 宽。版本标题右侧约 60% 的横向空间是空白的；卡片上 8 种信号（tracker、优先级、编号、标题、截止、更新、完成度、MR 徽标+CI）。</figcaption>
+</figure>
+<ul>
+<li><strong>列模型错误</strong>：按版本分组时，每个版本内部的状态列应从「全局状态集合」取子集并按固定顺序排，而不是每个版本独立生成。否则 30 个版本会产生 52 个列头，用户要靠横向滚动记忆“这个 Resolved 是哪个版本的”。</li>
+<li><strong>卡片 hover</strong> 用 <code>translateY(-1px) + shadow-md</code>，是 2010 年代卡片风；Linear 的规则是 hover 只改背景/边界不透明度，不做位移和投影弹跳。</li>
+<li><strong>卡片层级</strong>：tracker 色块（4 种颜色）+ 优先级文字（4 色）+ 待办徽标 + MR chip + CI pill 全部上色。建议卡片上只保留 <em>优先级（文字色）+ MR 状态（点）</em>，其余降为灰色；或者干脆把看板定位为「浏览/盘点」视图，把可操作信息全部留在工作台，卡片减少到 4 行。</li>
+<li><strong>看板头部</strong>只有一堆筛选 chips（紧急 43 / 7 天内到期 3 / 待合并 3 / 草稿 MR 9 / MR 冲突 2 / 未解决讨论 5），它们既是筛选器又是计数器，点了之后才变成 chip，语义混合。建议做成一个分段控制 + 数字，不在未激活时铺满颜色。</li>
+</ul>
+
+<h2 id="ref">3. 优秀设计参考：把“克制”变成规则</h2>
+<p>联网查阅了 Linear 2024 设计系统、GitHub Primer 颜色使用指南、Vercel 风格分析、Stripe 数据表设计，以及多份关于“AI 味界面”的统计型清单。它们的共识可以直接翻译成本项目的约束：</p>
+<table>
+<thead><tr><th style="width:150px">来源</th><th>可迁移的规则</th><th>本项目的对应动作</th></tr></thead>
+<tbody>
+<tr><td><strong>Linear</strong><br><span class="k">quiet chrome / dark-first</span></td><td>近黑底 + 面板只提亮 3–6%；边框一律 1px 白色 10%；强调色每个视口最多出现一次；过渡只用不透明度；禁止 8px 以上圆角做装饰、禁止渐变、禁止卡片阴影、禁止 &lt;14px 正文。</td><td>收掉 <code>--accent</code> 的 9 种用法；卡片去阴影、hover 不位移；统一 8px 圆角；字号四档；正文 ≥13px。</td></tr>
+<tr><td><strong>Vercel</strong><br><span class="k">monochrome minimalism</span></td><td>层级完全靠间距和字重；颜色只在状态处出现，“当其它东西都不抢色，状态色才真正有效”。</td><td>列表行/卡片全中性，状态只留点与文字；MR 编号、版本号去琥珀。</td></tr>
+<tr><td><strong>Stripe</strong><br><span class="k">tables as interface</span></td><td>表格是主界面：右对齐数字、等宽数字、稀疏网格线、一行一个事实。</td><td>看板版本内改用表格/列表视图（状态×事项），替代 52 列横向滚动。</td></tr>
+<tr><td><strong>GitHub Primer</strong><br><span class="k">color usage</span></td><td>语义色分 foreground / muted background / emphasis 三档；正文对比度按 bgColor-muted 计算；边框用 neutral step 8。</td><td>建一套 <code>--fg-* / --bg-*-soft / --border-*</code> 三档 token，禁用裸写 <code>#ffaaa4</code>（CSS 里 13 处硬编码）。</td></tr>
+<tr><td><strong>AI-slop 统计清单</strong><br><span class="k">1590 个 Show HN 页面</span></td><td>触发最多的指纹：彩色左边框卡片、徽章过载、标题挂 emoji、半通过对比度的暗色正文、Inter/等宽堆砌、玻璃拟态。</td><td>全部 6 项命中：<code>.wb-focus</code>/<code>.wb-discussion</code>/<code>.wb-blocker-row</code>/<code>.wb-loop-session</code> 左色条；243 标签；🟡🔵；<code>--mute</code> 4.21:1；等宽 148 处；三处 <code>backdrop-filter</code>。</td></tr>
+</tbody>
+</table>
+<p class="quote">一句话记：<strong>先做决定，再做装饰</strong>。每个视觉选择要么承担区分（层级），要么承担语义（状态），否则删掉。</p>
+
+<h2 id="interact">4. 交互诊断</h2>
+
+<h3>4.1 首屏性能：一个接口把首屏拖到 9 秒</h3>
+<table>
+<thead><tr><th>接口</th><th>冷缓存（实测）</th><th>热缓存</th><th>体积</th><th>问题</th></tr></thead>
+<tbody>
+<tr><td><code>/api/overview?status=open</code></td><td><strong>9.02s</strong></td><td>12ms</td><td>69 KB</td><td>被 <code>refreshWorkbench</code> 的 <code>Promise.allSettled</code> 一起 await；工作台渲染被看板聚合阻塞</td></tr>
+<tr><td><code>/api/recent?days=14</code></td><td>2.01s</td><td>8ms</td><td>17 KB</td><td>与 overview 同样走 Redmine 分页</td></tr>
+<tr><td><code>/api/mrs</code></td><td>1.40s</td><td>15ms</td><td>59 KB</td><td>GitLab 全量 MR 列表</td></tr>
+<tr><td><code>/api/workbench/lookup</code> ×24</td><td>合计 79ms（热）</td><td>—</td><td>~0.7 KB/次</td><td><strong>N+1</strong>：每个 MR/issue 单独一条接口、并发 4</td></tr>
+<tr><td><code>/api/review-loop/state</code></td><td>8ms</td><td>—</td><td><strong>28–32 KB</strong></td><td>含 8 条 run 的 <code>logTail</code>（约 6.9 KB）+ 20 个 agy 模型清单；5s 轮询时每次全量重传</td></tr>
+</tbody>
+</table>
+<figure>
+  <img src="assets/state-loop-full.png" alt="自动收敛页">
+  <figcaption>图 10 · 自动收敛页。右栏详情 1228×802 的区域里只有 69px 结论 + 一条工具栏 + 一行“最近一次执行”，其余 500px 空白；左栏把 Token/默认模型表单直接展开在列表下方。</figcaption>
+</figure>
+<ul>
+<li><strong>修复</strong>：工作台首屏不等 overview——先用 <code>/api/recent</code> + <code>/api/mrs</code> + <code>/api/workbench/mr-roles</code> 渲染，overview 作为增强数据后台补入（<code>tab==='board'</code> 时再强依赖它）；冷缓存改为 stale-while-revalidate，服务端预热。</li>
+<li><strong>lookup 批量化</strong>：新增 <code>POST /api/workbench/lookup-batch</code>（一次传 refs 数组），消掉 24 个请求；GitLab 侧并行度提高到 8。</li>
+<li><strong>state 瘦身</strong>：<code>runs[].logTail</code> 与 <code>runner.models</code> 移出列表接口，改为 <code>/api/review-loop/item/:iid</code> 按需拉取；或加 ETag/304，实测 5 秒轮询的带宽能降到近 0。</li>
+<li><strong>缓存头</strong>：所有静态资源当前是 <code>Cache-Control: no-store</code>，每次刷新重传约 410 KB 未压缩源码（index 144 + CSS 86 + JS 127 + vendor 45）。加内容哈希 + <code>max-age=31536000, immutable</code>，配合 <code>Accept-Encoding</code> 压缩。</li>
+</ul>
+
+<h3>4.2 状态与导航：刷新丢上下文、无法分享、无返回键</h3>
+<ul>
+<li><strong>刷新回默认页</strong>：在「自动收敛」页刷新后回到「工作台」（实测）。<code>tab</code> 没有写入 URL/hash，也没有 localStorage 记忆。</li>
+<li><strong>筛选不可分享</strong>：项目/版本/排序/分段/搜索全在内存或 localStorage，复制链接给同事看到的是对方的筛选。建议把 <code>tab</code>、<code>queue</code>、<code>project</code>、<code>version</code>、<code>q</code>、<code>selected</code> 写进 query string（<code>history.replaceState</code>），同时监听 <code>popstate</code>。</li>
+<li><strong>移动端没有返回路径</strong>：390×844 下点列表行后，页面只调用 <code>scrollIntoView</code> 把详情滚到视口顶部（实测 scrollY 从 0 → 855），然后详情面板 949px 高接在列表下方。没有“返回列表”按钮、不锁背景滚动、<code>Esc</code> 不适用。建议 &lt;900px 时详情改为全屏抽屉（<code>position:fixed; inset:0; overflow:auto</code>），顶部放「← 返回」，并 <code>history.pushState</code> 让系统返回键可关闭。</li>
+<li><strong>toast 竞态</strong>：点击「复制上下文」后，页面显示的提示是「补查 6 项」——自动补查与手动复制共用同一个 <code>wb.notice</code>，后写的覆盖先写的（<code>copyWorkbenchContext</code> 调用后 2 秒内 <code>scanWorkbenchCommits</code> 写 notice）。建议成功提示走独立队列/按来源排序，或自动任务不占用 toast。</li>
+<li><strong>微交互</strong>：<code>.wb-row</code> 用 <code>aria-pressed</code> 表示选中（实测 <code>role</code> 为 null），语义上这是“开关”而非“列表选择”，会让读屏器播报为 toggle。建议父容器 <code>role="listbox"</code> + 行 <code>role="option" aria-selected</code>，或改用 <code>aria-current="true"</code>。标签页有 <code>role="tab"</code> 但缺 <code>aria-controls</code>、<code>tabpanel</code> 与左右方向键切换。快捷键 <code>j/k</code>、<code>/</code>、<code>⌘K</code> 已实现但没有任何帮助入口（建议 <code>?</code> 打开快捷键面板）。</li>
+<li><strong>破坏性操作无确认</strong>：「解除」关联、移除托管（<code>DELETE /api/review-loop/watch</code>）、重置轮次均即时生效无二次确认；<code>wb-mini-btn.danger</code> 悬停才变红。建议对移除托管/重置轮次加轻量确认（<code>&lt;dialog&gt;</code> 或两步按钮）。</li>
+<li><strong>Token 存 localStorage</strong>（<code>REVIEW_LOOP_TOKEN_KEY</code>）且默认 <code>HOST=0.0.0.0</code>；未配置 token 时 <code>writeAllowed</code> 对所有来源为真。部署在共享内网主机 <code>172.16.3.177</code> 上时，任何能访问该地址的人都能调用写接口（包括关闭 MR 讨论）。建议：默认监听 <code>127.0.0.1</code>，或强制配置 token 后才暴露写接口。</li>
+</ul>
+
+<h2 id="biz">5. 业务与架构诊断</h2>
+
+<h3>5.1 信息架构：四个一级页签里有重复</h3>
+<p>当前 IA：<span class="pill">工作台</span> <span class="pill">自动收敛</span> <span class="pill">看板</span> <span class="pill">近期动态</span>。其中：</p>
+<ul>
+<li><strong>工作台</strong> = 队列 + 详情 + AI 托管入口；<strong>自动收敛</strong> = 托管 MR 的列表 + 详情 + Runner 控制 + Token/模型设置。同一批 MR（7 条）在两处出现，两种组件渲染（<code>wb-loop-hero</code> / <code>lp-conclusion</code>），两种文案（<code>reviewLoopHero</code> 复用但外层不同）。</li>
+<li><strong>建议</strong>：把「自动收敛」降为工作台内的一个分区（queue 段控加一项「AI 托管」），复用同一套结论组件；Runner 控制与 Token/模型配置收进顶栏的设置抽屉（只在需要时打开）。这样一级页签回到 3 个：工作台 / 看板 / 近期动态。</li>
+<li><strong>工作台段控语义</strong>：<code>我来处理 46</code>、<code>等待跟进 101</code>、<code>已完成 9</code>，其中 46 旁边挂一个红色 <code>5 阻塞</code> 徽标。5 是子集还是额外项？界面上无所指。建议把 <code>阻塞</code> 做成队列段控的第三个独立分段，或在第一分段文字上写「我来处理 46（5 项阻塞）」。</li>
+</ul>
+
+<h3>5.2 规则一致性：同一张工单，两处给出矛盾信号</h3>
+<p>实测 <code>#140235</code>（状态 <code>On Hold</code>）：详情元信息条显示 <span style="color:#ffaaa4">已逾期 77 天</span>（<code>.due-overdue</code>，因看板 <code>isOpenTask</code> 只看 <code>is_closed</code>），但工作台的 <code>workbenchEntry</code> 对 <code>isHold</code> 工单跳过逾期告警，把它归入「等待跟进」。拉取状态是红色危言耸听，队列里却是安静的等待项，两套口径。</p>
+<ul>
+<li>建议统一：<code>isHold</code> 工单不展示「已逾期 N 天」，改为中性「挂起中 · 原截止 10-04」；看板的 <code>dueClass</code> 同样排除 <code>On Hold</code>。</li>
+<li>节点文案层面：「下一步：!41044 有冲突」是<em>现象</em>不是<em>动作</em>。建议在 <code>workbenchEntry</code> 里给每个 <code>attention</code> 项配一个动词短语（解决冲突 / 处理失败 CI / 回复讨论 / 确认转正式），界面只渲染动词句，队列排序与 <code>priorityAction</code> 不变。</li>
+</ul>
+
+<h3>5.3 可维护性：单文件巨石 + 并行新旧 DOM</h3>
+<table>
+<thead><tr><th>位置</th><th>现状</th><th>风险 / 建议</th></tr></thead>
+<tbody>
+<tr><td><code>index.html</code></td><td>1963 行 / 144 KB，单个 <code>x-data="dashboard()"</code>；含 2 个 <code>wb-loop-v2</code> 区块（侧栏详情 + 抽屉）</td><td>任何改动都要全文定位；建议按视图拆成 <code>Alpine.data</code> 注册的 4 个组件（workbench / loop / board / recent）</td></tr>
+<tr><td><code>workbench.css</code></td><td>1091 行 / 45 KB，旧版本卡片用 <code>.wb-loop-active &gt; :not(.wb-loop-v2){display:none!important}</code> 强行隐藏</td><td>无用 CSS + 仍在渲染后被隐藏的旧节点；删旧 DOM 与 25 个不再命中的选择器</td></tr>
+<tr><td><code>workbench.js</code></td><td>1996 行 / 88 KB 单文件，含 380+ 行 getter/method</td><td>与模板强耦合；拆出状态层（纯函数）便于加单测</td></tr>
+<tr><td>构建与缓存</td><td>无构建、无压缩、无哈希、<code>no-store</code>；两套 CSS/JS 全局作用域并存</td><td>引入 esbuild 打包 + 内容哈希 + 长缓存；CSS 拆 tokens / board / workbench / loop 四文件</td></tr>
+<tr><td>安全模式</td><td><code>x-html="ciContent(mr)"</code>（当前入参受控，仅映射 kind）、localStorage 存 token、无 CSRF</td><td>把 <code>x-html</code> 改为固定模板 + <code>x-text</code>；默认绑定 127.0.0.1</td></tr>
+<tr><td>测试</td><td>22/22 通过，仅覆盖 <code>review-loop</code> 服务端逻辑</td><td>缺 <code>workbenchEntry</code>、<code>dueClass</code>、<code>buildBoard</code> 的单元测试；补上可防止 5.2 这类双口径回归</td></tr>
+</tbody>
+</table>
+
+<h2 id="plan">6. 改造路线图</h2>
+<p>按“投入产出比”排序。P0 全是样式/模板级改动，不动接口，风险最低；P1 涉及交互与数据结构；P2 是架构级重构。</p>
+
+<h3>P0 · 去 AI 味（约 1 天，纯视觉）</h3>
+<ul class="todo">
+<li><span class="n">P0-1</span><div><strong>重做 <code>.wb-focus</code></strong>：去掉 3px 左色条与彩底，改中性面 + 7px 状态点 + 动词句。同步替换 <code>index.html</code> 两处模板（侧栏详情 + 抽屉）。</div></li>
+<li><span class="n">P0-2</span><div><strong>去掉其余 4 处左色条</strong>：<code>.wb-discussion</code>、<code>.wb-blocker-row</code>、<code>.wb-loop-session</code>、<code>.wb-loop-run-active</code>，全部改为中性面 + 作者/状态着色文字；<code>.wb-row::before</code> 只留 danger 档。</div></li>
+<li><span class="n">P0-3</span><div><strong>统一结论组件</strong>：<code>.lp-conclusion</code> 与 <code>.wb-loop-hero</code> 合并为一个 <code>.conclusion</code>（无边框、无底色）；列表行标签从均值 2.2 降到 ≤1；移除 <code>.wb-tag</code> 的默认边框。</div></li>
+<li><span class="n">P0-4</span><div><strong>色与字</strong>：<code>--mute</code> → <code>#7f8b99</code>；字号收为 12/13/14/16 四档；激活标签页改中性底；<code>--accent</code> 只留主按钮/激活页码/链接；删掉 13 处裸 hex。</div></li>
+<li><span class="n">P0-5</span><div><strong>瘦身界面</strong>：页头只留「研发工作台」；页脚只留数据截止时间 + 刷新，缓存 TTL/构建号收进「关于」popover；看板卡片去 hover 位移与投影。</div></li>
+</ul>
+
+<h3>P1 · 交互补全（约 2–3 天）</h3>
+<ul class="todo">
+<li><span class="n">P1-1</span><div><strong>URL 化状态</strong>：tab/queue/filter/q/selected 写入 query string，支持刷新保持、链接分享、浏览器前进后退。</div></li>
+<li><span class="n">P1-2</span><div><strong>移动端抽屉</strong>：&lt;900px 详情改为全屏 fixed 抽屉 + 「← 返回」+ 滚动锁定 + <code>popstate</code> 关闭；补「关联/测试/前置」的 <code>x-show</code> 空值防护。</div></li>
+<li><span class="n">P1-3</span><div><strong>首屏解耦</strong>：工作台首屏不 await overview；冷缓存加 stale-while-revalidate；lookup 批量化（<code>lookup-batch</code>）。</div></li>
+<li><span class="n">P1-4</span><div><strong>反馈与确认</strong>：toast 分来源去竞态；移除托管/重置轮次加确认；<code>state</code> 接口瘦身 + ETag；静态资源加哈希与长缓存。</div></li>
+<li><span class="n">P1-5</span><div><strong>可访问性</strong>：列表改 listbox/option 或 <code>aria-current</code>；tab 补 <code>aria-controls</code>+方向键；加 <code>?</code> 快捷键面板。</div></li>
+</ul>
+
+<h3>P2 · 业务与架构收敛（按需排期）</h3>
+<ul class="todo">
+<li><span class="n">P2-1</span><div><strong>三页签 IA</strong>：自动收敛并入工作台（队列段控加「AI 托管」），Runner 控制/Token/模型移入设置抽屉；一个结论组件服务两处。</div></li>
+<li><span class="n">P2-2</span><div><strong>规则单一来源</strong>：逾期/挂起/下一步统一由服务端或一个纯函数产出，工作台与看板共用；补 <code>workbenchEntry</code>/<code>dueClass</code> 单测。</div></li>
+<li><span class="n">P2-3</span><div><strong>看板改表格视图</strong>：版本内按状态分组为单列表格（可排序、可折叠组），替代 52 列横向滚动。</div></li>
+<li><span class="n">P2-4</span><div><strong>工程化</strong>：拆分 Alpine 组件 + esbuild 打包 + 删旧 DOM 与死 CSS + 默认绑定 127.0.0.1 / 强制写鉴权。</div></li>
+</ul>
+
+<h2 id="theme">6.5 主题改造落地记录（2026-12-16 晚）</h2>
+<p>按第 6 节 P0 的清单重做了全局主题，并把「下一步」卡片、列表色条、胶囊标签、激活页签四处“AI 味”最重的元素实际改掉。选型以 <strong>Radix Colors 的 dark slate 阶</strong>为表面色阶，<strong>GitHub Primer dark</strong> 的语义色用法为约束：中性面承担层级，语义色只落在状态点、短文本与 1px 描边；实心强调色在每个视口只出现一次（主操作按钮）。</p>
+
+<h4>新的 token（<code>board.css :root</code>）</h4>
+<pre><span class="c">/* 表面阶梯：Radix slate Dark 1–7，深→浅每级只提亮约 3–6% */</span>
+--bg:#111113; --surface:#18191b; --surface-2:#212225; --surface-3:#2e3135;
+--line:#363a3f; --line-soft:#272a2d; --line-strong:#43484e;
+<span class="c">/* 文本三档：AA 以上，mute 在 surface-2 上仍 ≥4.7:1 */</span>
+--text:#edeef0; --dim:#b0b4ba; --mute:#8f959e;
+<span class="c">/* 唯一强调色：琥珀，只给品牌标 / 主操作 / 当前焦点 */</span>
+--accent:#dfb25a; --accent-strong:#eec87f; --accent-soft:rgba(223,178,90,.14); --accent-ink:#1b1409;
+<span class="c">/* 语义色退到状态点与短文本 */</span>
+--ok:#3dd68c; --bad:#ff9592; --bad-solid:#e5484d;
+--st-progress:#70b8ff; --st-reopen:#ff7b72; --st-feedback:#e3b341; --st-resolved:#3dd68c;
+--st-hold:#d19dff; --st-testable:#4ccce6; --st-mergeable:#2dd4bf; --pri-high:#e3b341; --pri-urgent:#ff7b72;
+<span class="c">/* 圆角四档：4 / 6 / 8 / 12 / pill；阴影只留给浮层 */</span>
+--radius-sm:6px; --radius:8px; --radius-lg:12px;</pre>
+
+<h4>改动对照</h4>
+<table>
+<thead><tr><th style="width:170px">位置</th><th>改前</th><th>改后</th></tr></thead>
+<tbody>
+<tr><td><code>.wb-focus</code>（你圈的那块）</td><td>3px 红左条 + 红底 <code>rgba(240,106,100,.12)</code> + 红描边按钮</td><td>中性面 <code>#212225</code> + 1px <code>#363a3f</code>；“下一步”小字与描边按钮才带红，红色不再铺底</td></tr>
+<tr><td><code>.wb-row::before</code> / <code>.wb-discussion</code> / <code>.wb-blocker-row</code> / <code>.wb-loop-session</code></td><td>4 类组件各有 2–3px 彩色左色条（青 / 红 / 琥珀）</td><td>左色条全部删除；状态统一由 7px 圆点 + 文字承担</td></tr>
+<tr><td><code>.tab.active</code></td><td>整块琥珀填充 <code>#211708</code> 底 + 琥珀字</td><td>中性 <code>#2e3135</code> 底 + 亮字；页签条不再抢注意力</td></tr>
+<tr><td>主按钮</td><td><code>color-mix</code> 半透明琥珀描边 + 浅琥珀底，多处并存</td><td>只有自动收敛详情页唯一主操作用实心琥珀；其余主按钮退回描边琥珀，每个视口只留一个实心块</td></tr>
+<tr><td><code>.wb-tag</code> / <code>.wb-fact</code></td><td>胶囊：彩底 + 1px 描边 + 圆角，一行 2–5 个</td><td>纯文本短标签，无底无边；颜色只作文字色</td></tr>
+<tr><td>页面背景 / 页头 / 浮层</td><td>两层 radial 渐变 + <code>backdrop-filter: blur</code></td><td>纯色 <code>#111113</code>；页头实心底 + 1px 边；浮层用实色半透明遮罩，去掉全部模糊</td></tr>
+<tr><td>hover</td><td><code>transform: translateY(-1px)</code> + 阴影 + 发光</td><td>只换背景/边色，零位移、零投影（全页唯一 box-shadow 为选中行的 2px 内嵌标识）</td></tr>
+</tbody>
+</table>
+
+<h4>实测对比（1600×1000，同一视口）</h4>
+<table>
+<thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+<tbody>
+<tr><td>左色条元素</td><td>4 类 / 8 处（2–3px）</td><td>0</td></tr>
+<tr><td>box-shadow 元素</td><td>13（首页）</td><td>1（唯选中行内嵌 2px）</td></tr>
+<tr><td>backdrop-filter 毛玻璃</td><td>1</td><td>0</td></tr>
+<tr><td>渐变 / hover 位移</td><td>0 / 多处</td><td>0 / 0（仅图标旋转动画）</td></tr>
+<tr><td>硬编码 hex / rgba（两文件）</td><td>14 / 多处</td><td>0（全部 token 化，除遮罩）</td></tr>
+<tr><td>圆角取值</td><td>10 种</td><td>4 种 + pill（0/4/6/8/12/50%/999）</td></tr>
+<tr><td>实心琥珀块</td><td>9 类用法、满屏出现</td><td>每视口最多 1 个（详情主操作）；列表页为 0</td></tr>
+<tr><td>低对比度文本（阈 3.0）</td><td>0</td><td>0（另手算 mute 在四档底上 6.9–7.6:1，全部 AA）</td></tr>
+<tr><td>横向溢出（1440 / 1600 / 390）</td><td>无</td><td>无</td></tr>
+</tbody>
+</table>
+
+<div class="grid2">
+  <figure>
+    <img src="assets/theme-before-workbench.png" alt="改造前工作台">
+    <figcaption>改前 · 工作台（1600）。红左条「下一步」、整块琥珀激活页签、满屏彩色胶囊。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/theme-after-workbench.png" alt="改造后工作台">
+    <figcaption>改后 · 工作台。中性面 + 1px 边；只有输入框焦点与主操作用琥珀。</figcaption>
+  </figure>
+</div>
+<div class="grid2">
+  <figure>
+    <img src="assets/theme-before-board.png" alt="改造前看板">
+    <figcaption>改前 · 看板。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/theme-after-board-full.png" alt="改造后看板">
+    <figcaption>改后 · 看板。卡片去阴影、去 hover 位移；状态色只在列头圆点与优先级文字。</figcaption>
+  </figure>
+</div>
+<div class="grid2">
+  <figure>
+    <img src="assets/theme-after-focus.png" alt="改造后下一步卡片 2x">
+    <figcaption>改后 · 「下一步」卡片 2x 特写。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/theme-after-loop.png" alt="改造后自动收敛详情 2x">
+    <figcaption>改后 · 自动收敛详情（mock 数据验证）。全页唯一实心琥珀主操作。</figcaption>
+  </figure>
+</div>
+<p class="note">自动收敛页在本地无 runner 与托管项（<code>/api/review-loop/state</code> 返回 <code>items:{}</code>），截图通过拦截该接口注入 6 条 mock 条目获得，仅用于验证样式，不代表线上数据。</p>
+<p class="note">落地文件：<code>board.css</code>（:root token、页签、卡片、浮层、移动端页签）、<code>workbench.css</code>（.wb-focus、.wb-tag、.wb-row、.wb-discussion、主按钮、圆角统一）、<code>index.html</code>（favicon 与加载占位色）。<strong>本节改造当时未改 JS 逻辑、未部署到 172.16.3.177、未提交 git；随后的文案层收尾与部署见 6.6 节。</strong>线上 177 在 6.6 节之前仍是 b1216.9 旧主题。</p>
+
+<h2 id="p0copy">6.6 P0 文案层收尾与 177 部署（2026-12-16 傍晚，b1216.10）</h2>
+<p>按第 6 节 P0 的「瘦身界面 / 标签精简」，把页头、页脚、列表行三处常驻文字压到只保留必要信息，新增「关于与状态」popover 和 <code>?</code> 快捷键面板，并部署到 177 线上（构建号 <code>b1216.10</code>）。</p>
+
+<h4>改动对照</h4>
+<table>
+<thead><tr><th style="width:170px">位置</th><th>改前</th><th>改后</th></tr></thead>
+<tbody>
+<tr><td>页头 h1</td><td><code>研发工作台 · 石文军 DEV-WH-Web-S</code>（含设备名）</td><td>只留 <code>研发工作台</code>；用户名收进「关于与状态」</td></tr>
+<tr><td>页头副标题</td><td><code>DevFlow · Issue · MR · CI · AI 收敛</code> 常驻</td><td>删除（slogan 不占页头）</td></tr>
+<tr><td>右侧「关于」</td><td>无</td><td>新增 ⓘ 图标按钮 + popover：当前用户、数据时间、缓存 TTL、自动同步周期、构建版本、快捷键入口</td></tr>
+<tr><td>页脚</td><td>四项数字 + TTL + 同步周期 + 版本号，共 6 段</td><td>仅 <code>数据截止 HH:MM</code>（看板/近期动态附 MR 时间）+ 刷新按钮</td></tr>
+<tr><td>队列行标签</td><td>AI 标签 + 角色标签 + 最多 2 个 tag + <code>+N</code>，均值 2.2</td><td>单一主标签（AI 状态优先，保持未改的语义色）或首个 tag；成本类元信息收进 <code>title</code>；AI 不再与 tag/角色并排堆</td></tr>
+<tr><td><code>.wb-role-label</code></td><td>1px 边 + 青底胶囊</td><td>纯文本青色（无底无边），0px border、透明底</td></tr>
+<tr><td>快捷键</td><td>无面板，键位只在代码里</td><td><code>?</code> 打开快捷键面板（Esc 关闭、焦点陷阱、关闭后焦点还原）</td></tr>
+</tbody>
+</table>
+
+<h4>实测对比</h4>
+<table>
+<thead><tr><th>指标</th><th>改前（线上 b1216.9）</th><th>改后（线上 b1216.10，实测）</th></tr></thead>
+<tbody>
+<tr><td>页头文本</td><td><code>研发工作台 · 石文军 DEV-WH-Web-S</code> + 副标题</td><td><code>研发工作台</code>（h1 文本长度 5 字）</td></tr>
+<tr><td>页脚段数</td><td>6 段（含 TTL / 同步 / 版本）</td><td>2 段（数据截止 + 刷新）</td></tr>
+<tr><td>队列行标签</td><td>均值 2.2，最大 5</td><td>线上 17 行：均值 0.88，最大 1（0 个标签 11 行、1 个 6 行）</td></tr>
+<tr><td>角色标签边框</td><td>1px + 青底</td><td>0px、透明底、11px 青字</td></tr>
+<tr><td>横向溢出（1600 / 390）</td><td>无</td><td>无</td></tr>
+<tr><td>移动端 390 页签条右缘</td><td>379px（超出 374px 内容边界）</td><td>357px（内收后不再越界；线上带 7/2 计数时实测）</td></tr>
+<tr><td>低对比 / 左色条 / 毛玻璃</td><td>0 / 0 / 0</td><td>0 / 0 / 0（theme-audit 线上复测）</td></tr>
+<tr><td>唯一实心琥珀</td><td>—</td><td>仅自动收敛详情主操作 1 处</td></tr>
+</tbody>
+</table>
+
+<div class="grid2">
+  <figure>
+    <img src="assets/p0-copy-workbench.png" alt="线上 b1216.10 工作台">
+    <figcaption>线上 177 · b1216.10 工作台（1600）：页头只留标题，行内只剩一个主标签。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/p0-copy-about.png" alt="关于与状态 popover">
+    <figcaption>线上 · 「关于与状态」popover：用户名、数据时间、缓存 TTL、自动同步、版本号与快捷键入口。</figcaption>
+  </figure>
+</div>
+<div class="grid2">
+  <figure>
+    <img src="assets/p0-copy-shortcuts.png" alt="快捷键面板">
+    <figcaption>线上 · <code>?</code> 快捷键面板。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/p0-copy-mobile.png" alt="线上移动端 390">
+    <figcaption>线上 · 390 移动端：单行四页签（自动收敛带 7 与 2 计数）不再越界；页脚只显示数据截止与刷新。</figcaption>
+  </figure>
+</div>
+<div class="grid2">
+  <figure>
+    <img src="assets/p0-copy-header.png" alt="页头局部">
+    <figcaption>线上 · 页头局部：DF 标 + 研发工作台，右侧只有全局查找 / 刷新 / 关于三个按钮。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/p0-copy-board.png" alt="线上看板">
+    <figcaption>线上 · 看板页脚同样只剩数据截止与刷新。</figcaption>
+  </figure>
+</div>
+<p class="note">落地文件：<code>index.html</code>（h1、关于 popover、页脚、行标签、快捷键面板）、<code>board.css</code>（页头/页脚/popover、删除 brand-subtitle 与 h1 span、移动端页签）、<code>workbench.css</code>（.wb-role-label 去框、.wb-keys 面板、删除死规则 .wb-tag-ai）、<code>board.js</code>（shortcutsOpen / globalKeys / footerSyncLabel）、<code>workbench.js</code>（workbenchRowTag 单标签、reviewLoop.fetchedAt）。部署前在 177 建了 <code>C:\redmine-dashboard\deploy-backup-20261216-1842</code> 备份，更新后通过计划任务 <code>redmine-board</code> 重启（新进程 pid 50000）。<strong>仍未提交 git。</strong></p>
+
+<h2 id="p0design">6.7 P0 组件合并与字号/对比度收口（2026-12-17 上午，b1216.11）</h2>
+<p>P0 剩余三项：把工作台 MR 卡片与自动收敛详情里两套结论块合并成一个 <code>.conclusion</code> 组件；字号统一为 <strong>12 / 13 / 14 / 16</strong> 四档；<code>--mute</code> 提亮到 WCAG AA。以上改动已部署到 177（构建号 <code>b1216.11</code>）。</p>
+
+<h4>改动对照</h4>
+<table>
+<thead><tr><th style="width:170px">项</th><th>改前</th><th>改后</th></tr></thead>
+<tbody>
+<tr><td>结论组件</td><td>两套并存：<code>.wb-loop-hero*</code>（工作台 MR 卡片，含抽屉）与 <code>.lp-conclusion*</code>（自动收敛详情）</td><td>合并为唯一 <code>.conclusion</code>（BEM 子元素 <code>-main / -head / -kicker / -title / -detail / -actions</code>），纯文本场景加 <code>.conclusion-plain</code>；旧类名在样式与模板中均为 0 处</td></tr>
+<tr><td>字号</td><td>10 / 10.5 / 11 / 11.5 / 12 / 12.5 / 13 / 13.5 / 14 / 15 / 15.5 / 16 / 16.5 / 18（14 档）</td><td>12 / 13 / 14 / 16 四档（board.css 57 处、workbench.css 73 处；kbd/code/pre 的 <code>font:</code> 简写 11→12px）</td></tr>
+<tr><td>显示型特例</td><td>—</td><td>保留 4 处：<code>.stat-hero .num</code> 20、<code>.modal</code> 关闭符 22、<code>.local-file-help h1</code> 22、<code>.brand-mark</code> 10.5（品牌标）</td></tr>
+<tr><td><code>--mute</code></td><td><code>#8f959e</code>：surface-3 上 4.33 &lt; AA 4.5</td><td><code>#9aa1a9</code>：bg / surface / surface-2 / surface-3 分别为 7.23 / 6.74 / 6.09 / 5.01，四档底全部 ≥ AA</td></tr>
+<tr><td>accent 用法</td><td>散见于边框、图标、hover</td><td>核对后只留：focus 轮廓、品牌标字、勾选、输入框 focus 边、主按钮（实心/描边各一处）、链接 hover（<code>--accent-strong</code>）</td></tr>
+</tbody>
+</table>
+<p class="note">关于 <code>--mute</code> 的取值：报告原方案 <code>#7f8b99</code> 在 bg / surface / surface-2 / surface-3 上是 5.44 / 5.07 / 4.59 / 3.77，比旧值更差，因此放弃；逐一尝试后在 <code>#9aa1a9</code> 达到四档底全部 ≥ 5.0。</p>
+
+<h4>线上复验（172.16.3.177，b1216.11）</h4>
+<table>
+<thead><tr><th>指标</th><th>实测值</th></tr></thead>
+<tbody>
+<tr><td>工作台可见字号分布（1600）</td><td><code>12px×474，14×190，13×175，16×3</code>，外加 <code>.brand-mark</code> 10.5 一处（品牌标特例）</td></tr>
+<tr><td>看板 / 近期动态 / 移动端 / 自动收敛</td><td>全部落在 12/13/14/16 四档（看板 <code>21px×54</code>、<code>20px×1</code> 为原有显示型特例）</td></tr>
+<tr><td>结论组件</td><td>自动收敛：<code>.conclusion.conclusion-plain</code>，列宽 1158px，边 1px <code>rgb(54,58,63)</code>，底 <code>rgb(33,34,37)</code>，圆角 8px，旧类 0</td></tr>
+<tr><td>结论组件（工作台 MR 卡片）</td><td><code>.conclusion</code>，列宽 <code>661.7px 103.5px</code>，<code>.conclusion-actions</code> 1 个，旧类 0</td></tr>
+<tr><td>左色条 / 毛玻璃 / 渐变 / 低对比</td><td>0 / 0 / 0 / 0（5 个页面组合）</td></tr>
+<tr><td>唯一实心琥珀</td><td>仅自动收敛详情主操作 <code>.lp-btn.primary</code> 1 处</td></tr>
+<tr><td>横向溢出（1600 / 1440 / 390）</td><td>无（390 页签条右缘 364 ≤ 374）</td></tr>
+<tr><td>运行时错误</td><td>0 pageerror；<code>node --check</code> 通过；单测 22/22</td></tr>
+</tbody>
+</table>
+
+<div class="grid2">
+  <figure>
+    <img src="assets/p0c-workbench.png" alt="线上 b1216.11 工作台">
+    <figcaption>线上 177 · b1216.11 工作台：字号收为四档后整体放大，MR 卡片结论块用合并后的 <code>.conclusion</code>。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/p0c-loop.png" alt="线上 b1216.11 自动收敛详情">
+    <figcaption>线上 · 自动收敛详情：<code>.conclusion.conclusion-plain</code> 为原先 <code>.lp-conclusion</code> 的唯一实现。</figcaption>
+  </figure>
+</div>
+<div class="grid2">
+  <figure>
+    <img src="assets/p0c-board.png" alt="线上 b1216.11 看板">
+    <figcaption>线上 · 看板：字号放大后列宽与行高未溢出。</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/p0c-mobile.png" alt="线上 b1216.11 移动端 390">
+    <figcaption>线上 · 390 移动端：四档字号下仍无横向溢出（scrollWidth 390 = innerWidth 390）。</figcaption>
+  </figure>
+</div>
+<p class="note">落地文件：<code>index.html</code>（三处结论模板改 <code>.conclusion</code>，构建号 <code>b1216.11</code>）、<code>board.css</code>（<code>--mute</code> 提亮、字号四档）、<code>workbench.css</code>（删除 <code>.wb-loop-hero*</code> 与 <code>.lp-conclusion*</code>，新增唯一样式块、字号四档）。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1040</code> → scp 三个文件 → 终止旧进程后经计划任务 <code>redmine-board</code> 重启（新进程 pid 57212）。<strong>仍未提交 git。</strong></p>
+
+<h2 id="p0collapse">6.8 看板折叠列改横排胶囊（2026-12-17 上午，b1216.12）</h2>
+<p>看板里 Resolved / Testable 默认折叠（<code>defaultCollapsedStatuses</code>），桌面端把折叠列压成 46px 竖排窄轨（<code>writing-mode: vertical-rl</code>），全页 51 列里有 29 列要歪头读。这不是渲染 bug，而是省横向空间的旧设计；改为横排小胶囊：列宽自适应、显示 <code>计数 列名 ⌄</code>，点击展开行为不变。</p>
+
+<h4>改动对照</h4>
+<table>
+<thead><tr><th style="width:170px">位置</th><th>改前</th><th>改后</th></tr></thead>
+<tbody>
+<tr><td>折叠列宽</td><td><code>flex: 0 0 46px; width: 46px</code>（列头实宽 36px）</td><td><code>flex: 0 0 auto; width: auto</code>，随列名自适应（Testable 实测 130×38px）</td></tr>
+<tr><td>折叠列头</td><td>纵向堆叠、<code>min-height: 168px</code>、36px 宽、8px 圆角</td><td>横向 <code>flex-direction: row</code>、<code>min-height: 34px</code>、<code>border-radius: 999px</code>、<code>padding: 6px 10px</code></td></tr>
+<tr><td>列名</td><td><code>writing-mode: vertical-rl</code>、<code>max-height: 130px</code>、<code>letter-spacing: 0.05em</code></td><td><code>horizontal-tb</code>、无高度限制、字距 0</td></tr>
+<tr><td>状态点 / 箭头</td><td>状态点隐藏、箭头隐藏</td><td>都恢复显示（<code>badge-dot: block</code>、<code>column-chevron: inline</code>）</td></tr>
+<tr><td>移动端 390</td><td>折叠列退化为整行 44px 横排</td><td>沿用现覆盖规则，仅补 <code>border: 0; border-radius: 0; background: transparent</code> 去掉胶囊外观；不额外投入</td></tr>
+</tbody>
+</table>
+
+<h4>线上复验（172.16.3.177，b1216.12）</h4>
+<table>
+<thead><tr><th>指标</th><th>实测值</th></tr></thead>
+<tbody>
+<tr><td>折叠列数量</td><td>51 列中 29 列折叠（Resolved / Testable）</td></tr>
+<tr><td>折叠列头尺寸</td><td>130 × 38px，<code>writing-mode: horizontal-tb</code>，<code>flex-direction: row</code>，<code>border-radius: 999px</code></td></tr>
+<tr><td>点击展开</td><td>折叠数 29 → 28，<code>rb_collapsed_columns</code> 写入 <code>{...::testable: false}</code></td></tr>
+<tr><td>横向溢出（1600 / 390）</td><td>无（390 下 51 列仍为单列、scrollWidth 390 = innerWidth 390）</td></tr>
+<tr><td>主题巡检</td><td>左色条 0 / 毛玻璃 0 / 渐变 0 / 低对比 0 / 唯一实心琥珀仍为自动收敛主操作</td></tr>
+<tr><td>运行时错误</td><td>0 pageerror；单测 22/22</td></tr>
+</tbody>
+</table>
+
+<figure>
+  <img src="assets/p0d-collapsed-pills.png" alt="线上 b1216.12 看板折叠列">
+  <figcaption>线上 177 · b1216.12 看板：Testable(2) / Resolved(4) 折叠列由竖排窄轨改为横排胶囊，带计数、状态点与展开箭头。</figcaption>
+</figure>
+<p class="note">落地文件：<code>board.css</code>（折叠列桌面样式重写 + 移动端覆盖补 3 条重置）、<code>index.html</code>（构建号 <code>b1216.12</code>）。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1058</code> → scp 两个文件 → 经计划任务 <code>redmine-board</code> 重启（新进程 pid 57028）。</p>
+
+<h2 id="appendix">附录：实测数据</h2>
+<table>
+<thead><tr><th>指标</th><th>实测值</th><th>参考 / 结论</th></tr></thead>
+<tbody>
+<tr><td>可见元素 / DOM 总节点</td><td>841 / 1977</td><td>节点数偏高，主要由两套并行组件贡献</td></tr>
+<tr><td>11px 元素占比</td><td>355 / 841（42%）</td><td>建议降至 &lt;10%</td></tr>
+<tr><td>≤11.5px 的文本节点</td><td>292</td><td>暗色底小字可读性差</td></tr>
+<tr><td>圆角取值种类</td><td>10 种（0/2/4/5/6/7/8/9/10/50%）</td><td>收为 4 种：4 / 6 / 8 / 999</td></tr>
+<tr><td>胶囊标签数量</td><td>243</td><td>行均值 2.2，最大 5</td></tr>
+<tr><td>使用等宽字体的元素</td><td>148</td><td>多数为装饰性</td></tr>
+<tr><td>裸写 hex 颜色（CSS）</td><td>14 处（workbench 13 + board 1）</td><td>全部 token 化</td></tr>
+<tr><td>渐变 / 阴影 / 毛玻璃</td><td>0 / 13 / 1（首页）</td><td>本节三个计数可控；阴影集中在 overlay/弹层</td></tr>
+<tr><td>低对比度文本（自动初筛）</td><td>0（阈 3.0）</td><td>但手算 <code>--mute</code> on surface-2 = 4.21 &lt; AA 4.5</td></tr>
+<tr><td>横向溢出</td><td>5 个视口均无</td><td>—</td></tr>
+<tr><td>首屏可交互</td><td>1.6s；33 个 API 请求跨度 540ms（热）</td><td>冷缓存 overview 9.0s 是最大变量</td></tr>
+<tr><td>自动收敛状态接口</td><td>28–32 KB（7 items，8 runs，日志 ~6.9 KB，模型清单 20 个）</td><td>5s 轮询全量重传</td></tr>
+<tr><td>单测</td><td>22 / 22 通过</td><td>仅覆盖 review-loop 后端</td></tr>
+</tbody>
+</table>
+<p class="note">截图原件位于 <code>docs/audit-2026-12-16/assets/</code>。样式普查原始 JSON：<code>/tmp/devflow-audit/census.json</code>（临时目录，未入库）。</p>
+
+<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；6.6–6.8 节已部署到 172.16.3.177（b1216.10 → b1216.12）</footer>
+</main>
+</div>
+</body>
+</html>

@@ -3,13 +3,28 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-server');
 const { createReviewLoopApi } = require('../review-loop-server');
-const { parseLoopResult, buildRunnerCommand, detectCli, parseAgyModelsOutput, detectClaudeModels } = require('../review-loop-runner');
+const {
+  parseLoopResult,
+  buildRunnerCommand,
+  detectCli,
+  parseAgyModelsOutput,
+  detectClaudeModels,
+  isValidBranchName,
+  worktreeTargetPath,
+  prepareWorktreeForBranch,
+  describeRunnerCommand,
+  collectGitChanges,
+  syncWorktreeToRemote,
+  summarizeDirtyEntries,
+  gitDirtyStatus,
+} = require('../review-loop-runner');
 const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
@@ -31,6 +46,7 @@ function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:778
 function createHarness(overrides = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-test-'));
   const stateFile = path.join(tmpDir, 'state.json');
+  const { gitlabPut: putOverride, ...stateOverrides } = overrides;
   const mockState = {
     user: { id: 10, username: 'wenjun' },
     mr: {
@@ -67,7 +83,7 @@ function createHarness(overrides = {}) {
         ],
       },
     ],
-    ...overrides,
+    ...stateOverrides,
   };
 
   const api = createReviewLoopApi({
@@ -85,6 +101,10 @@ function createHarness(overrides = {}) {
       if (endpoint.endsWith('/jobs')) return mockState.jobs;
       if (endpoint.endsWith('/discussions')) return mockState.discussions;
       throw new Error('Unexpected GETPages: ' + endpoint);
+    },
+    gitlabPut: async (endpoint, body) => {
+      if (typeof putOverride === 'function') return putOverride(endpoint, body);
+      throw new Error('Unexpected PUT: ' + endpoint);
     },
     sendJson: (res, status, data) => {
       res.statusCode = status;
@@ -266,6 +286,239 @@ test('状态机评估：waiting_ci、paused_draft、paused_human、converged、q
   }
 });
 
+test('web-ai-review 已完成且讨论清零时，不因其他流水线 job 运行中滞留 waiting_ci', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.mr.blocking_discussions_resolved = true;
+    h.mockState.discussions = [];
+    h.mockState.pipelines = [{ id: 9001, sha: 'sha-1111111', status: 'running' }];
+    h.mockState.jobs = [
+      { id: 1, name: 'check-html', status: 'success' },
+      { id: 2, name: 'build-html', status: 'success' },
+      { id: 3, name: 'web-ai-review', status: 'success', artifacts_file: { filename: 'a.zip' } },
+      { id: 4, name: 'check-e2e: [1]', status: 'running' },
+    ];
+    const res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.item.status, 'converged');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('web-ai-review 结束但 code-ai 讨论未关闭：进入待确认状态并可一键关闭', async () => {
+  const putCalls = [];
+  const h = createHarness({
+    gitlabPut: async (endpoint, body) => {
+      putCalls.push({ endpoint, body });
+      const d = h.mockState.discussions.find((item) => endpoint.includes(item.id));
+      if (d) {
+        for (const note of d.notes) note.resolved = true;
+      }
+      h.mockState.mr.blocking_discussions_resolved = true;
+      return { resolved: true };
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions[0].notes.push({
+      id: 102,
+      system: false,
+      resolvable: true,
+      resolved: false,
+      author: { id: 10, username: 'wenjun' },
+      body: '已按建议修复并推送',
+    });
+    const watched = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(watched.statusCode, 200);
+    assert.equal(watched.body.item.status, 'paused_confirm_resolve');
+    assert.match(watched.body.item.lastReason, /未关闭/);
+
+    const resolved = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/discussions/resolve',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(resolved.statusCode, 200);
+    assert.deepEqual(resolved.body.resolved, ['disc-ai-1']);
+    assert.equal(putCalls.length, 1);
+    assert.match(putCalls[0].endpoint, /\/projects\/23\/merge_requests\/40907\/discussions\/disc-ai-1\?resolved=true$/);
+    assert.deepEqual(putCalls[0].body, { resolved: true });
+    assert.equal(resolved.body.item.status, 'converged');
+
+    // 人类评论存在时不允许代为关闭
+    h.mockState.discussions.push({
+      id: 'disc-human',
+      notes: [{
+        id: 201, system: false, resolvable: true, resolved: false,
+        author: { id: 99, username: 'zhixin' }, body: '这里还需要确认',
+      }],
+    });
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/run-now', headers: auth, body: { key: '23!40907' } });
+    const rejected = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/discussions/resolve',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(rejected.statusCode, 400);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Draft MR 即使 web-ai-review 有产物也不派单，统一由服务端先暂停', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    // 默认 mock：存在可行动的 code-ai 未解决讨论，check/build/web-ai-review 全部成功且有产物
+    h.mockState.mr.draft = true;
+    const res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.item.status, 'paused_draft');
+    assert.equal(res.body.item.pendingJob, null);
+    assert.match(res.body.item.lastReason, /Draft/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('MR 冲突/需要 rebase 时暂停且不判收敛，解决后自动恢复', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.mr.blocking_discussions_resolved = true;
+    h.mockState.mr.detailed_merge_status = 'conflict';
+    h.mockState.mr.has_conflicts = true;
+    h.mockState.discussions = [];
+
+    let res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(res.body.item.status, 'paused_conflict');
+    assert.equal(res.body.item.pendingJob, null);
+    assert.equal(res.body.item.diagnostics.merge.conflict, true);
+    assert.ok(res.body.item.blockers.some((b) => b.code === 'merge_conflict'));
+
+    // need_rebase 同样拦截
+    h.mockState.mr.has_conflicts = false;
+    h.mockState.mr.detailed_merge_status = 'need_rebase';
+    res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(res.body.item.status, 'paused_conflict');
+    assert.match(res.body.item.lastReason, /rebase/);
+
+    // 冲突解除且讨论清零 -> 收敛（不会被误判为冲突）
+    h.mockState.mr.detailed_merge_status = 'mergeable';
+    res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(res.body.item.status, 'converged');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('其他必过 job 失败也进入 ci_failed 且不判收敛，修复后恢复', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.mr.blocking_discussions_resolved = true;
+    h.mockState.discussions = [];
+    h.mockState.pipelines = [{ id: 9001, sha: 'sha-1111111', status: 'failed' }];
+    h.mockState.jobs = [
+      { id: 1, name: 'check-html', status: 'success' },
+      { id: 2, name: 'build-html', status: 'success' },
+      { id: 3, name: 'web-ai-review', status: 'success', artifacts_file: { filename: 'a.zip' } },
+      { id: 4, name: 'check-e2e: [1]', status: 'failed', allow_failure: false, web_url: 'https://gitlab.example/jobs/4' },
+    ];
+
+    let res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(res.body.item.status, 'ci_failed');
+    assert.equal(res.body.item.diagnostics.coreCi.status, 'failed');
+    assert.equal(res.body.item.diagnostics.coreCi.failedJobName, 'check-e2e: [1]');
+    assert.equal(res.body.item.diagnostics.coreCi.failedJobUrl, 'https://gitlab.example/jobs/4');
+    assert.ok(res.body.item.blockers.some((b) => b.code === 'pipeline_failed'));
+
+    // 重试成功 -> 自动恢复收敛
+    h.mockState.pipelines = [{ id: 9001, sha: 'sha-1111111', status: 'success' }];
+    h.mockState.jobs[3] = { id: 5, name: 'check-e2e: [1]', status: 'success' };
+    res = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(res.body.item.status, 'converged');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Runner 脏检查忽略未跟踪杂项，真实改动与未跟踪源码仍会阻塞', async () => {
+  const parsed = summarizeDirtyEntries([
+    '?? .DS_Store',
+    '?? html/.workbuddy/',
+    '?? src/new-file.js',
+    ' M html/src/app.js',
+  ].join('\n'));
+  assert.equal(parsed.ignored, 2);
+  assert.deepEqual(parsed.entries, ['?? src/new-file.js', ' M html/src/app.js']);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-dirty-'));
+  try {
+    execFileSync('git', ['init', '-q', tmpDir]);
+    execFileSync('git', ['-C', tmpDir, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', tmpDir, 'config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(tmpDir, 'a.txt'), 'base\n');
+    execFileSync('git', ['-C', tmpDir, 'add', 'a.txt']);
+    execFileSync('git', ['-C', tmpDir, 'commit', '-q', '-m', 'init']);
+
+    fs.writeFileSync(path.join(tmpDir, '.DS_Store'), 'junk');
+    fs.mkdirSync(path.join(tmpDir, 'html', '.workbuddy', 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'html', '.workbuddy', 'memory', 'note.md'), 'meta');
+    assert.equal(await gitDirtyStatus(tmpDir), '');
+
+    fs.writeFileSync(path.join(tmpDir, 'new-source.js'), 'export const x = 1;\n');
+    assert.match(await gitDirtyStatus(tmpDir), /\?\? new-source\.js/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('Runner 原子认领、跨轮推送续跑、纯反驳暂停与轮数上限熔断', async () => {
   const h = createHarness();
   try {
@@ -327,6 +580,485 @@ test('Runner 原子认领、跨轮推送续跑、纯反驳暂停与轮数上限�
   }
 });
 
+test('缺 worktree 独立状态：准备请求经心跳下发，成功后自动重新入队', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim.body.job);
+    const report = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'no_worktree',
+        reason: '本机未找到分支 hotfix/bug-165000 对应的 worktree',
+        logTail: '[no_worktree] missing',
+      },
+    });
+    assert.equal(report.body.item.status, 'paused_no_worktree');
+    assert.equal(report.body.item.round, 0);
+    assert.equal(report.body.item.logTail, '[no_worktree] missing');
+
+    // 定时巡检不应把缺 worktree 状态冲掉或重新入队
+    await h.api.pollEnabledItems();
+    let state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'paused_no_worktree');
+
+    // 看板发起准备 worktree 请求
+    const prep = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/prepare',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(prep.statusCode, 200);
+    assert.ok(prep.body.item.worktreeRequest?.id);
+    const requestId = prep.body.item.worktreeRequest.id;
+
+    // Runner 心跳领取到请求（worktrees 尚未包含该分支）
+    const hb = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: { name: 'mac', host: 'mac.local', pid: 123, capabilities: ['agy'], worktrees: [], busyJobId: '' },
+    });
+    assert.deepEqual(
+      hb.body.control.worktreeRequests.map((r) => ({ requestId: r.requestId, key: r.key, sourceBranch: r.sourceBranch })),
+      [{ requestId, key: '23!40907', sourceBranch: 'hotfix/bug-165000' }]
+    );
+
+    // Runner 回报成功 -> 清除请求、重新评估并入队
+    const result = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-result',
+      headers: auth,
+      body: { key: '23!40907', requestId, ok: true, path: '/tmp/wt/hotfix-bug-165000' },
+    });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.item.worktreeRequest, null);
+    assert.equal(result.body.item.status, 'queued');
+    assert.ok(result.body.item.pendingJob);
+    assert.match(result.body.item.lastReason, /已入队等待 Runner/);
+
+    // 失败回报保留缺 worktree 状态与可读错误
+    const claim2 = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim2.body.job);
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId: claim2.body.job.jobId, phase: 'done', status: 'paused', blocker: 'no_worktree', reason: 'missing again' },
+    });
+    const prep2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/prepare',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    const result2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-result',
+      headers: auth,
+      body: {
+        key: '23!40907',
+        requestId: prep2.body.item.worktreeRequest.id,
+        ok: false,
+        message: '目标 worktree 目录已存在',
+      },
+    });
+    assert.equal(result2.body.item.status, 'paused_no_worktree');
+    assert.match(result2.body.item.lastError, /准备 worktree 失败：目标 worktree 目录已存在/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('心跳发现分支已有 worktree 时自动唤醒 paused_no_worktree 并入队', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'no_worktree',
+        reason: '本机未找到分支 hotfix/bug-165000 对应的 worktree',
+      },
+    });
+    const hb = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: {
+        name: 'mac',
+        host: 'mac.local',
+        pid: 123,
+        capabilities: ['agy'],
+        worktrees: ['hotfix/bug-165000'],
+        busyJobId: '',
+      },
+    });
+    assert.equal(hb.statusCode, 200);
+    const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'queued');
+    assert.ok(state.body.items['23!40907'].pendingJob);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('执行会话可观测：实时进程/命令/日志与完成后改动历史', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim.body.job);
+    const jobId = claim.body.job.jobId;
+
+    let state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].activeRun.runId, jobId);
+    assert.equal(state.body.items['23!40907'].activeRun.pid, null);
+    assert.equal(state.body.items['23!40907'].activeRun.round, 1);
+
+    // 子进程启动进度
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId,
+        phase: 'progress',
+        event: 'started',
+        pid: 4242,
+        startedAt: '2026-12-16T02:00:00.000Z',
+        worktreePath: '/tmp/wt',
+        cwd: '/tmp/wt/html',
+        command: '/usr/local/bin/claude -p <prompt> --permission-mode auto',
+        logPath: '/tmp/logs/mr.log',
+        runner: 'claude',
+        model: 'opus',
+        logTail: 'live output',
+      },
+    });
+    state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    const active = state.body.items['23!40907'].activeRun;
+    assert.equal(active.pid, 4242);
+    assert.equal(active.cwd, '/tmp/wt/html');
+    assert.match(active.command, /<prompt>/);
+    assert.equal(active.logTail, 'live output');
+
+    // 完成上报：写入历史、清空 activeRun
+    const done = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId,
+        phase: 'done',
+        status: 'pushed',
+        reason: '已修复并推送',
+        newHeadSha: '7777777',
+        logTail: 'final log tail',
+        run: {
+          startedAt: '2026-12-16T02:00:00.000Z',
+          finishedAt: '2026-12-16T02:00:05.000Z',
+          durationMs: 5000,
+          pid: 4242,
+          exitCode: 0,
+          beforeHead: '1111111',
+          afterHead: '7777777',
+          worktreePath: '/tmp/wt',
+          cwd: '/tmp/wt/html',
+          command: '/usr/local/bin/claude -p <prompt> --permission-mode auto',
+          logPath: '/tmp/logs/mr.log',
+          dirtyAfter: false,
+          changedFiles: [
+            { status: 'M', path: 'html/a.js' },
+            { status: 'A', path: 'html/b.js' },
+          ],
+          diffStat: '2 files changed, 3 insertions(+), 1 deletion(-)',
+          commits: [{ sha: '7777777', subject: 'Fix review' }],
+        },
+      },
+    });
+    assert.equal(done.statusCode, 200);
+    const item = done.body.item;
+    assert.equal(item.activeRun, null);
+    assert.equal(item.round, 1);
+    assert.equal(item.runs.length, 1);
+    assert.equal(item.runs[0].resultStatus, 'pushed');
+    assert.equal(item.runs[0].pid, 4242);
+    assert.equal(item.runs[0].durationMs, 5000);
+    assert.equal(item.runs[0].changedFiles.length, 2);
+    assert.equal(item.runs[0].commits[0].subject, 'Fix review');
+    assert.equal(item.runs[0].beforeHead, '1111111');
+    assert.equal(item.runs[0].afterHead, '7777777');
+    assert.match(item.runs[0].logTail, /final log tail/);
+    assert.equal(item.lastReason, '已修复并推送');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('stale worktree 暂停可一键同步并自动重新入队', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim.body.job);
+    const staleReport = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'stale_worktree',
+        reason: '本地 worktree HEAD 1111111 与远端 MR head 2222222 不一致（远端分支已更新）',
+        run: { beforeHead: '1111111', afterHead: '1111111', worktreePath: '/tmp/wt' },
+      },
+    });
+    assert.equal(staleReport.body.item.status, 'paused_stale_worktree');
+    // 定时巡检不能把需要同步的暂停冲成 waiting_review
+    await h.api.pollEnabledItems();
+    const afterPoll = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(afterPoll.body.items['23!40907'].status, 'paused_stale_worktree');
+
+    const sync = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/sync',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(sync.statusCode, 200);
+    assert.ok(sync.body.item.worktreeSyncRequest?.id);
+    const requestId = sync.body.item.worktreeSyncRequest.id;
+
+    const hb = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/heartbeat',
+      headers: auth,
+      body: { name: 'mac', host: 'mac.local', pid: 123, capabilities: ['claude'], busyJobId: '' },
+    });
+    assert.deepEqual(
+      hb.body.control.worktreeSyncRequests.map((r) => ({ requestId: r.requestId, key: r.key, sourceBranch: r.sourceBranch })),
+      [{ requestId, key: '23!40907', sourceBranch: 'hotfix/bug-165000' }]
+    );
+
+    const result = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-sync-result',
+      headers: auth,
+      body: { key: '23!40907', requestId, ok: true, headSha: 'sha-1111111' },
+    });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.item.worktreeSyncRequest, null);
+    assert.equal(result.body.item.status, 'queued');
+    assert.equal(result.body.item.headSha, 'sha-1111111');
+    assert.ok(result.body.item.pendingJob);
+
+    // 失败路径保留可恢复状态与错误说明
+    const claim2 = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim2.body.job);
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim2.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'stale_worktree',
+        reason: '本地 worktree HEAD 1111111 与远端 MR head 2222222 不一致（远端分支已更新）',
+      },
+    });
+    const sync2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/worktree/sync',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    const result2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/worktree-sync-result',
+      headers: auth,
+      body: {
+        key: '23!40907',
+        requestId: sync2.body.item.worktreeSyncRequest.id,
+        ok: false,
+        message: 'worktree 存在未提交改动，不能自动同步',
+      },
+    });
+    assert.equal(result2.body.item.status, 'paused_stale_worktree');
+    assert.match(result2.body.item.lastError, /同步 worktree 失败：worktree 存在未提交改动/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('错误状态归类：dirty、cancelled、timeout 与兼容旧版 stale 原因', async () => {
+  const cases = [
+    ['dirty_worktree', 'worktree (/tmp/wt) 存在未提交改动，已安全暂停', 'paused_dirty_worktree'],
+    ['cancelled', '已在看板手动中止当前任务', 'paused_cancelled'],
+    ['timeout', '执行超过 20 分钟超时终止，日志见 /tmp/log', 'paused_timeout'],
+    ['', '本地工作区HEAD 1111111 与远端MR head 2222222 不一致（远端分支已rebase到新master），按阶段0预检规则暂停', 'paused_stale_worktree'],
+  ];
+  for (const [blocker, reason, expected] of cases) {
+    const h = createHarness();
+    try {
+      const auth = { 'x-review-loop-token': 'secret-token' };
+      await h.call({
+        method: 'POST',
+        urlPath: '/api/review-loop/watch',
+        headers: auth,
+        body: { projectId: 23, iid: 40907, enabled: true },
+      });
+      const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+      assert.ok(claim.body.job);
+      const rep = await h.call({
+        method: 'POST',
+        urlPath: '/api/review-loop/runner/report',
+        headers: auth,
+        body: { jobId: claim.body.job.jobId, phase: 'done', status: 'paused', blocker, reason },
+      });
+      assert.equal(rep.body.item.status, expected, `${blocker || 'legacy'}: ${reason}`);
+      await h.api.pollEnabledItems();
+      const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+      assert.equal(state.body.items['23!40907'].status, expected);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('syncWorktreeToRemote 仅同步干净 worktree，脏工作区拒绝', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-sync-'));
+  try {
+    const remote = path.join(tmpDir, 'remote.git');
+    const repo = path.join(tmpDir, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    execFileSync('git', ['-C', repo, 'init', '-q']);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'old\n');
+    execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+    execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'init']);
+    execFileSync('git', ['-C', repo, 'branch', 'hotfix/sync-test']);
+    execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', remote]);
+    execFileSync('git', ['-C', repo, 'push', '-q', 'origin', 'HEAD:refs/heads/master']);
+    execFileSync('git', ['-C', repo, 'push', '-q', 'origin', 'hotfix/sync-test']);
+
+    const wt = path.join(tmpDir, 'wt');
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, 'hotfix/sync-test']);
+    // 远端前进一个提交
+    execFileSync('git', ['-C', repo, 'checkout', '-q', '-b', 'sync-tip', 'hotfix/sync-test']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'new remote\n');
+    execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+    execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'remote advance']);
+    const remoteSha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['-C', repo, 'push', '-q', 'origin', 'sync-tip:refs/heads/hotfix/sync-test']);
+
+    const res = await syncWorktreeToRemote(wt, 'hotfix/sync-test');
+    assert.equal(res.ok, true, res.message);
+    assert.equal(res.headSha, remoteSha);
+    assert.equal(fs.readFileSync(path.join(wt, 'a.txt'), 'utf8'), 'new remote\n');
+
+    fs.appendFileSync(path.join(wt, 'a.txt'), 'dirty\n');
+    const dirty = await syncWorktreeToRemote(wt, 'hotfix/sync-test');
+    assert.equal(dirty.ok, false);
+    assert.match(dirty.message, /未提交改动/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('review-loop-runner worktree 辅助：分支校验、目标路径与本地检出', async () => {
+  assert.equal(isValidBranchName('hotfix/task-151726-backup'), true);
+  assert.equal(isValidBranchName('-bad'), false);
+  assert.equal(isValidBranchName('bad branch'), false);
+  assert.equal(isValidBranchName('a..b'), false);
+  const p1 = worktreeTargetPath('/root', '/repo/dbackup2', 'hotfix/a-b');
+  const p2 = worktreeTargetPath('/root', '/repo/dbackup2', 'hotfix/a-b');
+  assert.equal(p1, p2);
+  assert.ok(p1.startsWith(path.join('/root', 'dbackup2') + path.sep));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-wt-'));
+  try {
+    const repo = path.join(tmpDir, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['-C', repo, 'init', '-q']);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'hello\n');
+    execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+    execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'init']);
+    const baseHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['-C', repo, 'branch', 'hotfix/autowt-test']);
+
+    // 改动采集：新增/修改文件与提交标题
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'hello changed\n');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'new file\n');
+    execFileSync('git', ['-C', repo, 'add', '-A']);
+    execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'update files']);
+    const changedHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const changes = await collectGitChanges(repo, baseHead, changedHead);
+    assert.deepEqual(changes.changedFiles.map((item) => item.status + ' ' + item.path).sort(), ['A b.txt', 'M a.txt']);
+    assert.equal(changes.commits[0].sha, changedHead);
+    assert.equal(changes.commits[0].subject, 'update files');
+    assert.match(changes.diffStat, /2 files changed/);
+
+    const root = path.join(tmpDir, 'worktrees');
+    const res = await prepareWorktreeForBranch([repo], 'hotfix/autowt-test', { root });
+    assert.equal(res.ok, true, res.message);
+    assert.ok(res.path.startsWith(root));
+    assert.ok(fs.existsSync(path.join(res.path, 'a.txt')));
+    const list = execFileSync('git', ['-C', repo, 'worktree', 'list'], { encoding: 'utf8' });
+    assert.match(list, /hotfix\/autowt-test/);
+
+    const missing = await prepareWorktreeForBranch([repo], 'hotfix/not-exists', { root });
+    assert.equal(missing.ok, false);
+    const bad = await prepareWorktreeForBranch([repo], '../evil', { root });
+    assert.equal(bad.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('review-loop-runner 纯函数：parseLoopResult、buildRunnerCommand、detectCli', () => {
   const parsed = parseLoopResult(
     '处理完成\nMR_REVIEW_LOOP_RESULT: {"status":"pushed","reason":"修复边界","headSha":"abc1234","fixedCount":1,"rebuttedCount":0,"humanBlocked":false,"draftSkipped":false}',
@@ -343,6 +1075,12 @@ test('review-loop-runner 纯函数：parseLoopResult、buildRunnerCommand、dete
   assert.equal(fallbackPaused.status, 'paused');
 
   const bins = { agy: '/usr/local/bin/agy', claude: '/usr/local/bin/claude' };
+  const described = describeRunnerCommand({
+    bin: '/usr/local/bin/claude',
+    args: ['-p', 'secret prompt body', '--permission-mode', 'auto', '--model', 'opus'],
+  });
+  assert.ok(described.includes('/usr/local/bin/claude -p <prompt> --permission-mode auto'));
+  assert.ok(!described.includes('secret prompt body'));
   const jobBase = {
     projectId: 23,
     projectPath: 'likema/dbackup2',
@@ -361,6 +1099,13 @@ test('review-loop-runner 纯函数：parseLoopResult、buildRunnerCommand、dete
   const claudeCmd = buildRunnerCommand({ ...jobBase, runner: 'claude' }, bins, {});
   assert.equal(claudeCmd.bin, '/usr/local/bin/claude');
   assert.ok(claudeCmd.args.includes('--permission-mode'));
+  assert.equal(claudeCmd.args[claudeCmd.args.indexOf('--permission-mode') + 1], 'dontAsk');
+  const allowedAt = claudeCmd.args.indexOf('--allowedTools');
+  assert.ok(allowedAt > 0);
+  assert.match(claudeCmd.args[allowedAt + 1], /Bash/);
+  const manualCmd = buildRunnerCommand({ ...jobBase, runner: 'claude' }, bins, { claudePermissionMode: 'manual' });
+  assert.equal(manualCmd.args[manualCmd.args.indexOf('--permission-mode') + 1], 'manual');
+  assert.equal(manualCmd.args.includes('--allowedTools'), false);
 
   const detected = detectCli();
   assert.ok(detected.agy, '应在当前 Mac 探测到 agy');

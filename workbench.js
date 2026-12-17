@@ -20,9 +20,15 @@ const REVIEW_LOOP_STATUS_META = {
   running: { label: 'Runner 处理中', tone: 'attention' },
   converged: { label: 'AI Review 已收敛', tone: 'good' },
   paused_draft: { label: 'Draft 跳过，请去掉 Draft', tone: 'attention' },
+  paused_conflict: { label: '合并冲突，已暂停', tone: 'attention' },
   paused_human: { label: '含人类评论，已暂停', tone: 'danger' },
   paused_rebutted: { label: '纯反驳已回复，待人工确认', tone: 'attention' },
+  paused_confirm_resolve: { label: '复审已结束，讨论待确认关闭', tone: 'attention' },
   paused_max_rounds: { label: '已达轮数上限，已暂停', tone: 'danger' },
+  paused_no_worktree: { label: '缺少 worktree，请准备', tone: 'attention' },
+  paused_stale_worktree: { label: '需同步 worktree', tone: 'attention' },
+  paused_dirty_worktree: { label: 'worktree 有未提交改动', tone: 'attention' },
+  paused_cancelled: { label: '已手动中止', tone: 'neutral' },
   paused_agent: { label: 'Runner 暂停，请核查', tone: 'danger' },
   paused_timeout: { label: 'Runner 超时未回报', tone: 'danger' },
   ci_failed: { label: '代码 CI 失败，已暂停', tone: 'danger' },
@@ -31,6 +37,12 @@ const REVIEW_LOOP_STATUS_META = {
   closed: { label: 'MR 已结束', tone: 'neutral' },
 };
 const STALE_DRAFT_DAYS = 14;
+
+function detailFromReason(raw, fallback) {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return fallback || '';
+  return text.length > 68 ? text.slice(0, 67) + '…' : text;
+}
 const ACTIVE_PIPELINES = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
 const MERGE_CHECKS = new Set(['checking', 'approvals_syncing', 'unchecked', 'preparing']);
 const WORKBENCH_GROUPS = [
@@ -368,7 +380,7 @@ function workbench() {
   return {
     wb: {
       state: readWorkbenchState(), config: null, mine: [], recent: [], items: {}, failures: {},
-      roleMrs: [], commitMrs: [], commitBusy: false, commitInfo: '',
+      roleMrs: [], commitMrs: [], commitBusy: false, commitAutoTried: false, commitInfo: '',
       entries: [], visible: [], active: null,
       loading: false, fetchedAt: '', error: '', notice: '', failedSources: [], remaining: 0,
       scope: 'all', project: '', version: '', role: '', search: '',
@@ -379,6 +391,7 @@ function workbench() {
       discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {},
       reviewLoop: {
         loaded: false,
+        fetchedAt: '',
         tokenConfigured: false,
         writeAllowed: false,
         defaultRunner: 'agy',
@@ -390,6 +403,8 @@ function workbench() {
         configOpen: {},
         controlBusy: false,
         error: '',
+        filter: 'all',
+        selectedKey: '',
         settingsOpen: false,
         tokenInput: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_TOKEN_KEY)) || '',
         defaultRunnerChoice: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_RUNNER_KEY)) || '',
@@ -490,7 +505,10 @@ function workbench() {
       } finally {
         wb.remaining = 0;
         wb.loading = false;
-        this.$nextTick(() => this.autoLoadActiveDiscussions());
+        this.$nextTick(() => {
+          this.autoLoadActiveDiscussions();
+          this.maybeAutoScanWorkbenchCommits();
+        });
         this.scheduleReviewLoopRefresh();
       }
     },
@@ -511,11 +529,17 @@ function workbench() {
       return sources;
     },
 
-    async scanWorkbenchCommits() {
+    maybeAutoScanWorkbenchCommits() {
+      const wb = this.wb;
+      if (!wb.config?.commitProject || wb.commitAutoTried || wb.commitBusy || wb.loading) return;
+      wb.commitAutoTried = true;
+      this.scanWorkbenchCommits({ auto: true });
+    },
+    async scanWorkbenchCommits({ auto = false } = {}) {
       const wb = this.wb;
       if (!wb.config?.commitProject || wb.commitBusy || wb.loading) return;
       wb.commitBusy = true;
-      wb.commitInfo = '';
+      if (!auto) wb.commitInfo = '';
       try {
         const data = await this.api('/api/workbench/mr-commits');
         wb.commitMrs = data.entries;
@@ -525,7 +549,11 @@ function workbench() {
           catch { errors += 1; }
         });
         wb.commitInfo = '补查 ' + data.entries.length + ' 项' + (errors ? ' · 部分查询失败' : '');
-        if (data.entries.length) {
+        if (data.entries.length && auto) {
+          // 自动补查只补充 MR 数据源，不打断当前筛选与选中项
+          this.updateWorkbenchProjection();
+          this.$nextTick(() => this.autoLoadActiveDiscussions());
+        } else if (data.entries.length) {
           wb.scope = 'all';
           wb.project = '';
           wb.version = '';
@@ -537,6 +565,7 @@ function workbench() {
         }
       } catch (error) {
         wb.commitInfo = error.message;
+        if (auto) wb.commitAutoTried = false;
       } finally {
         wb.commitBusy = false;
       }
@@ -825,9 +854,16 @@ function workbench() {
       this.wb.tag = this.wb.tag === key ? '' : key;
       this.wb.selected = '';
     },
-    workbenchRowTags(entry) {
-      const active = entry.tags.find((tag) => tag.key === this.wb.tag);
-      return active ? [active, ...entry.tags.filter((tag) => tag !== active)].slice(0, 2) : entry.tags.slice(0, 2);
+    workbenchRowTag(entry) {
+      const tags = (entry && entry.tags) || [];
+      const active = this.wb.tag ? tags.find((tag) => tag.key === this.wb.tag) : null;
+      if (active) return active;
+      const loop = this.entryReviewLoopItem(entry);
+      if (loop) {
+        const meta = this.reviewLoopStatusMeta(loop);
+        return { key: 'ai', label: 'AI · ' + meta.label, tone: meta.tone };
+      }
+      return tags[0] || null;
     },
     toggleWorkbenchQueue(key) { this.wb.expanded[key] = !this.wb.expanded[key]; },
     get wbFailedLookups() { return Object.values(this.wb.failures); },
@@ -952,7 +988,7 @@ function workbench() {
     workbenchMrKey(mr) { return refKey(mrRef(mr)); },
     reviewLoopMrKey(mr) { return mr ? String(mr.project_id) + '!' + String(mr.iid) : ''; },
     wbDiscussionLabel(state) {
-      return ({ self: '我发起 · 未解决', replied: '我已回复 · 未解决', unanswered: '我尚未回复', open: '未解决' })[state];
+      return ({ self: '我发起 · 未解决', replied: '已回复 · 待复核', unanswered: '我尚未回复', open: '未解决' })[state];
     },
     async reviewLoopApi(apiPath, { method = 'GET', body } = {}) {
       const headers = {};
@@ -976,6 +1012,7 @@ function workbench() {
       if (!data) return;
       const rl = this.wb.reviewLoop;
       rl.loaded = true;
+      rl.fetchedAt = new Date().toISOString();
       rl.tokenConfigured = Boolean(data.tokenConfigured);
       rl.writeAllowed = Boolean(data.writeAllowed);
       rl.defaultRunner = data.defaultRunner || 'agy';
@@ -983,6 +1020,7 @@ function workbench() {
       rl.runner = data.runner || null;
       rl.items = data.items || {};
       rl.error = '';
+      if (rl.selectedKey && !rl.items[rl.selectedKey]) rl.selectedKey = '';
       if (!rl.defaultRunnerChoice) rl.defaultRunnerChoice = rl.defaultRunner;
     },
     async loadReviewLoopState() {
@@ -998,11 +1036,11 @@ function workbench() {
     scheduleReviewLoopRefresh() {
       if (typeof window === 'undefined') return;
       clearTimeout(this._reviewLoopTimer);
-      const modalOpen = Boolean(this.wb.reviewLoop.settingsOpen);
+      const pageOpen = this.tab === 'loop';
       const active = Object.values(this.wb.reviewLoop.items || {})
-        .some((item) => item.enabled && REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status));
-      if (!modalOpen && !active) return;
-      const delay = modalOpen ? 5_000 : 20_000;
+        .some((item) => item.enabled && (REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status) || Boolean(item.worktreeRequest) || Boolean(item.worktreeSyncRequest)));
+      if (!pageOpen && !active) return;
+      const delay = pageOpen ? 5_000 : 20_000;
       this._reviewLoopTimer = setTimeout(() => {
         if (typeof document === 'undefined' || document.visibilityState === 'visible') {
           this.loadReviewLoopState();
@@ -1018,6 +1056,215 @@ function workbench() {
       return Object.values(this.wb.reviewLoop.items || {})
         .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || 0) || 0) - (Date.parse(a.updatedAt || a.createdAt || 0) || 0));
     },
+    get reviewLoopActiveRun() {
+      for (const item of Object.values(this.wb.reviewLoop.items || {})) {
+        if (item.activeRun) return { ...item.activeRun, key: item.key, iid: item.iid };
+      }
+      return null;
+    },
+    reviewLoopBucket(item) {
+      const status = String(item?.status || '');
+      if (status === 'converged' || status === 'closed') return 'done';
+      if (status.startsWith('paused_') || status === 'ci_failed' || status === 'ai_review_failed' || item?.lastError) return 'attention';
+      return 'active';
+    },
+    get reviewLoopCounts() {
+      const counts = { all: 0, attention: 0, active: 0, done: 0 };
+      for (const item of this.reviewLoopList) {
+        counts.all += 1;
+        counts[this.reviewLoopBucket(item)] += 1;
+      }
+      return counts;
+    },
+    get reviewLoopPageList() {
+      const filter = this.wb.reviewLoop.filter || 'all';
+      return filter === 'all' ? this.reviewLoopList : this.reviewLoopList.filter((item) => this.reviewLoopBucket(item) === filter);
+    },
+    get reviewLoopSelectedItem() {
+      const rl = this.wb.reviewLoop;
+      const list = this.reviewLoopPageList;
+      if (rl.selectedKey) {
+        const picked = rl.items?.[rl.selectedKey];
+        if (picked && list.some((item) => item.key === picked.key)) return picked;
+      }
+      return list[0] || null;
+    },
+    get reviewLoopSelectedKey() {
+      return this.reviewLoopSelectedItem?.key || '';
+    },
+    reviewLoopItemAsMr(item) {
+      return item ? { project_id: item.projectId, iid: item.iid } : null;
+    },
+    reviewLoopNeedsWorktreeSync(item) {
+      if (!item) return false;
+      if (item.worktreeSyncRequest) return true;
+      if (item.status === 'paused_stale_worktree') return true;
+      return item.status === 'paused_agent'
+        && /本地工作(?:区|树)HEAD\s+[0-9a-f]+\s*与远端MR head\s+[0-9a-f]+\s*不一致/i.test(String(item.lastReason || ''));
+    },
+    reviewLoopHero(item) {
+      if (!item) return { tone: 'neutral', label: '未托管', title: '尚未开启自动收敛', detail: '' };
+      const reason = String(item.lastReason || '').trim();
+      const blockersText = (item.blockers || []).map((b) => b.title).filter(Boolean).join('；');
+      // 结论只保留「状态 + 一句新增信息」，避免标题、原因、事实重复同一句话
+      const make = (tone, label, title, detail) => ({ tone, label, title, detail: detail || '' });
+      if (this.reviewLoopNeedsWorktreeSync(item) && item.status !== 'paused_stale_worktree') {
+        return make('attention', '需要处理', '本地分支落后远端', '同步 worktree 后继续');
+      }
+      switch (item.status) {
+        case 'running':
+          return make('waiting', '进行中', `执行第 ${item.activeRun?.round || item.round + 1 || 1} 轮`, '');
+        case 'queued':
+          return make('attention', '已排队', '等待 Runner 领取', '');
+        case 'watching':
+          return make('waiting', '托管中', '等待审查结果', '');
+        case 'waiting_pipeline':
+          return make('waiting', '等待中', '等待流水线创建', '');
+        case 'waiting_ci':
+          return make('waiting', '等待中', 'CI / AI 审查运行中', '');
+        case 'waiting_review':
+          return make('waiting', '等待中', '等待下一轮复核', '');
+        case 'paused_draft':
+          return make('attention', '需要处理', 'MR 还是 Draft', '移除 Draft 后自动继续');
+        case 'paused_conflict': {
+          const needRebase = /rebase/i.test(String(item.lastReason || ''));
+          return make('attention', '需要处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
+        }
+        case 'paused_human':
+          return make('danger', '需要处理', '存在人类评论', '自动修改已停止，等待人工处理');
+        case 'paused_no_worktree':
+          return make('attention', '需要处理', '本机缺少 worktree', '准备 worktree 后继续');
+        case 'paused_stale_worktree':
+          return make('attention', '需要处理', '本地分支落后远端', '同步 worktree 后继续');
+        case 'paused_dirty_worktree':
+          return make('attention', '需要处理', 'worktree 有未提交改动', '清理后重试');
+        case 'paused_cancelled':
+          return make('neutral', '已中止', '任务已手动中止', '可重新执行');
+        case 'paused_agent':
+          return make('danger', '已暂停', 'Runner 执行暂停', detailFromReason(reason, '查看最近一次执行记录'));
+        case 'paused_rebutted':
+          return make('attention', '待确认', 'AI 已反驳并回复', '到 MR 确认是否继续');
+        case 'paused_confirm_resolve':
+          return make('attention', '待确认', '复审已结束，讨论待关闭', '确认后关闭 code-ai 讨论');
+        case 'paused_max_rounds':
+          return make('attention', '需要处理', '已达最大轮数', '可重置轮次继续');
+        case 'paused_timeout':
+          return make('danger', '异常', 'Runner 超时未回报', '清理现场后重新执行');
+        case 'converged':
+          return make('good', '已完成', 'AI Review 已收敛', '');
+        case 'ci_failed':
+          return make('danger', '需要处理', '流水线未通过', '查看失败 job 并修复');
+        case 'ai_review_failed':
+          return make('attention', '需要处理', 'AI 审查任务异常', '查看日志或重试');
+        case 'disabled':
+          return make('neutral', '已暂停', '托管已暂停', '');
+        case 'closed':
+          return make('neutral', '已结束', 'MR 已关闭', '');
+        default: {
+          const meta = reviewLoopStatusMeta(item);
+          return make(meta.tone, '托管状态', reason || blockersText || meta.label, '');
+        }
+      }
+    },
+    reviewLoopPrimaryLabel(item) {
+      if (!item) return '';
+      if (this.reviewLoopNeedsWorktreeSync(item)) return item.worktreeSyncRequest ? '同步 worktree…' : '同步 worktree 并继续';
+      if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
+      if (item.status === 'paused_max_rounds') return '重置轮次并继续';
+      if (item.status === 'disabled') return '恢复托管';
+      if (item.status === 'paused_dirty_worktree') return '清理后重试';
+      if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) return '重新执行';
+      if (item.status === 'paused_confirm_resolve') return '确认已解决并关闭讨论';
+      return '';
+    },
+    async runReviewLoopPrimaryAction(item) {
+      if (!item) return;
+      const key = item.key || '';
+      if (this.reviewLoopNeedsWorktreeSync(item)) return this.syncReviewLoopWorktree(key);
+      if (this.reviewLoopNeedsWorktree(item)) return this.prepareReviewLoopWorktree(key);
+      if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
+      if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
+      if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
+      if (['paused_agent', 'paused_timeout', 'paused_cancelled', 'paused_dirty_worktree'].includes(item.status)) {
+        return this.runReviewLoopKeyNow(key);
+      }
+      return undefined;
+    },
+    reviewLoopExternalActionLabel(item) {
+      if (!item) return '';
+      if (this.reviewLoopPrimaryLabel(item)) return '';
+      if (item.status === 'paused_draft') return '去 MR 移除 Draft';
+      if (item.status === 'paused_conflict') return '去 MR 处理冲突';
+      if (item.status === 'paused_human') return '去 MR 看讨论';
+      if (item.status === 'paused_rebutted') return '去 MR 确认';
+      if (item.status === 'ci_failed') return '去 MR 看 CI';
+      if (item.status === 'ai_review_failed') return '去 MR 看 AI 审查';
+      return '';
+    },
+    reviewLoopFactsText(item) {
+      if (!item) return '';
+      const parts = [];
+      const ci = this.reviewLoopCoreCiLabel(item).text;
+      const ai = this.reviewLoopAiJobLabel(item).text;
+      if (ci) parts.push(ci);
+      if (ai) parts.push(ai);
+      const d = item.diagnostics?.discussions;
+      if (d) parts.push(`未解决讨论：AI ${d.aiCount ?? item.aiCount ?? 0} · 人类 ${d.humanCount ?? item.humanCount ?? 0}`);
+      parts.push(`${item.runner || 'agy'}${item.model ? ' · ' + item.model : ''} · 第 ${item.round || 0}/${item.maxRounds || 3} 轮`);
+      return parts.join('  ·  ');
+    },
+    reviewLoopTechSummary(item) {
+      const count = Array.isArray(item?.runs) ? item.runs.length : 0;
+      return count ? `更多操作与技术细节 · 执行记录 ${count} 次` : '更多操作与技术细节';
+    },
+    reviewLoopActiveMeta(item) {
+      const active = item?.activeRun;
+      if (!active) return '';
+      const parts = [];
+      if (active.pid) parts.push(`PID ${active.pid}`);
+      else parts.push('进程启动中…');
+      parts.push(`第 ${active.round || item.round + 1 || 1}/${item.maxRounds || 3} 轮`);
+      if (active.startedAt) parts.push(`开始 ${this.formatDateTime(active.startedAt)}`);
+      if (active.cwd) parts.push(`目录 ${active.cwd}`);
+      return parts.join(' · ');
+    },
+    reviewLoopRunSummary(run) {
+      if (!run) return '';
+      const parts = [this.reviewLoopRunStatusLabel(run.resultStatus)];
+      if (run.finishedAt || run.startedAt) parts.push(this.formatDateTime(run.finishedAt || run.startedAt));
+      const duration = this.reviewLoopRunDuration(run);
+      if (duration) parts.push(`耗时 ${duration}`);
+      const files = Array.isArray(run.changedFiles) ? run.changedFiles.length : 0;
+      if (files) parts.push(`改动 ${files} 个文件${run.diffStat ? '（' + run.diffStat + '）' : ''}`);
+      else if (run.resultStatus === 'paused') parts.push('未改代码');
+      if (run.dirtyAfter) parts.push('执行后仍有未提交改动');
+      return parts.filter(Boolean).join(' · ');
+    },
+    reviewLoopRunFilesText(run) {
+      const files = Array.isArray(run?.changedFiles) ? run.changedFiles : [];
+      if (!files.length) return '';
+      const shown = files.slice(0, 6).map((file) => `${file.status || ''} ${file.path || ''}`.trim()).join('、');
+      return `改动文件：${shown}${files.length > 6 ? ` 等 ${files.length} 个` : ''}`;
+    },
+    reviewLoopRunStatusLabel(status) {
+      return ({ pushed: '已推送', converged: '已收敛', rebutted: '纯反驳', paused: '已暂停' })[status] || status || '已结束';
+    },
+    reviewLoopRunStatusTone(status) {
+      if (status === 'pushed' || status === 'converged') return 'good';
+      if (status === 'rebutted') return 'attention';
+      if (status === 'paused') return 'attention';
+      return 'neutral';
+    },
+    reviewLoopRunDuration(run) {
+      const ms = Number(run?.durationMs);
+      if (!Number.isFinite(ms) || ms < 0) return '';
+      if (ms < 1000) return '<1s';
+      const totalSec = Math.round(ms / 1000);
+      if (totalSec < 60) return `${totalSec}s`;
+      const mins = Math.floor(totalSec / 60);
+      if (mins < 60) return `${mins}m ${totalSec % 60}s`;
+      return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+    },
     reviewLoopItem(mr) {
       const key = this.reviewLoopMrKey(mr);
       return key ? (this.wb.reviewLoop.items[key] || null) : null;
@@ -1025,6 +1272,12 @@ function workbench() {
     reviewLoopStatusMeta(item) {
       if (!item) return { label: '未托管', tone: 'neutral' };
       return REVIEW_LOOP_STATUS_META[item.status] || { label: item.status || '未知', tone: 'neutral' };
+    },
+    reviewLoopNeedsWorktree(item) {
+      if (!item) return false;
+      if (item.worktreeRequest) return true;
+      if (item.status === 'paused_no_worktree') return true;
+      return item.status === 'paused_agent' && /worktree/i.test(String(item.lastReason || ''));
     },
     get reviewLoopManagedCount() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
@@ -1051,15 +1304,15 @@ function workbench() {
     },
     reviewLoopCoreCiLabel(item) {
       const st = item?.diagnostics?.coreCi?.status;
-      if (st === 'success') return { text: '代码 CI 通过', tone: 'good', url: '' };
+      if (st === 'success') return { text: 'CI 通过', tone: 'good', url: '' };
       if (st === 'failed') return {
-        text: '代码 CI 失败' + (item.diagnostics.coreCi.failedJobName ? ` (${item.diagnostics.coreCi.failedJobName})` : ''),
+        text: 'CI 未通过' + (item.diagnostics.coreCi.failedJobName ? ` (${item.diagnostics.coreCi.failedJobName})` : ''),
         tone: 'danger',
         url: item.diagnostics.coreCi.failedJobUrl || '',
       };
-      if (st === 'running') return { text: '代码 CI 运行中', tone: 'waiting', url: '' };
-      if (st === 'none' || !st) return { text: '代码 CI 未关联', tone: 'neutral', url: '' };
-      return { text: '代码 CI ' + st, tone: 'neutral', url: '' };
+      if (st === 'running') return { text: 'CI 运行中', tone: 'waiting', url: '' };
+      if (st === 'none' || !st) return { text: 'CI 未关联', tone: 'neutral', url: '' };
+      return { text: 'CI ' + st, tone: 'neutral', url: '' };
     },
     reviewLoopAiJobLabel(item) {
       const ai = item?.diagnostics?.aiReviewJob;
@@ -1148,15 +1401,13 @@ function workbench() {
       } catch {}
       rl.settingsOpen = false;
       this.setWorkbenchNotice('已保存托管设置');
+      this.loadReviewLoopState();
     },
     openReviewLoopConsole() {
-      this.wb.reviewLoop.settingsOpen = true;
-      this.loadReviewLoopState();
-      this.scheduleReviewLoopRefresh();
+      if (this.hasWorkbench) this.switchTab('loop');
     },
     closeReviewLoopConsole() {
       this.wb.reviewLoop.settingsOpen = false;
-      this.scheduleReviewLoopRefresh();
     },
     formatRunnerUptime(startedAt) {
       if (!startedAt) return '';
@@ -1408,6 +1659,66 @@ function workbench() {
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(data.item?.lastReason || '已刷新托管状态');
+      } catch (err) {
+        this.handleReviewLoopWriteError(key, err);
+      } finally {
+        this.setReviewLoopBusy(key, false);
+      }
+    },
+    async syncReviewLoopWorktree(key) {
+      if (!key) return;
+      const rl = this.wb.reviewLoop;
+      if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/worktree/sync', {
+          method: 'POST',
+          body: { key },
+        });
+        this.applyReviewLoopState(data.state);
+        this.scheduleReviewLoopRefresh();
+        this.setWorkbenchNotice('已请求 Runner 同步 worktree，完成后会自动重新入队');
+      } catch (err) {
+        this.handleReviewLoopWriteError(key, err);
+      } finally {
+        this.setReviewLoopBusy(key, false);
+      }
+    },
+    async prepareReviewLoopWorktree(key) {
+      if (!key) return;
+      const rl = this.wb.reviewLoop;
+      if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/worktree/prepare', {
+          method: 'POST',
+          body: { key },
+        });
+        this.applyReviewLoopState(data.state);
+        this.scheduleReviewLoopRefresh();
+        this.setWorkbenchNotice('已请求 Runner 准备 worktree，完成后会自动重新入队');
+      } catch (err) {
+        this.handleReviewLoopWriteError(key, err);
+      } finally {
+        this.setReviewLoopBusy(key, false);
+      }
+    },
+    async resolveReviewLoopDiscussions(key) {
+      if (!key) return;
+      const rl = this.wb.reviewLoop;
+      if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/discussions/resolve', {
+          method: 'POST',
+          body: { key },
+        });
+        this.applyReviewLoopState(data.state);
+        this.scheduleReviewLoopRefresh();
+        this.setWorkbenchNotice(data.item?.lastReason || '已关闭讨论');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {

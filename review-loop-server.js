@@ -11,6 +11,28 @@ const DRAFT_RE = /^\s*(draft:|wip:|\[draft\]|\(draft\))/i;
 const VALID_RUNNERS = new Set(['agy', 'claude']);
 const MAX_BODY_BYTES = 256 * 1024;
 const RUNNER_ONLINE_MS = 90_000;
+const MAX_STORED_RUNS = 8;
+const RUN_LOG_TAIL_LIMIT = 2000;
+
+function shortText(value, max) {
+  return value == null ? '' : String(value).trim().slice(0, max);
+}
+
+function sanitizeChangedFiles(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 80).map((item) => ({
+    status: shortText(item?.status, 12),
+    path: shortText(item?.path, 300),
+  })).filter((item) => item.path);
+}
+
+function sanitizeRunCommits(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 8).map((item) => ({
+    sha: shortText(item?.sha, 40),
+    subject: shortText(item?.subject, 200),
+  })).filter((item) => item.sha || item.subject);
+}
 
 function mrKey(projectId, iid) {
   return String(projectId) + '!' + String(iid);
@@ -114,10 +136,15 @@ function summarizeJobs(jobs) {
       latestByName.set(job.name, job);
     }
   }
+  const otherFailedJob = [...latestByName.values()].find((job) =>
+    !['check-html', 'build-html', 'web-ai-review'].includes(job.name)
+    && FAILED_CI.has(job.status)
+    && !job.allow_failure) || null;
   return {
     checkHtml: latestByName.get('check-html') || null,
     buildHtml: latestByName.get('build-html') || null,
     webAiReview: latestByName.get('web-ai-review') || null,
+    otherFailedJob,
   };
 }
 
@@ -155,6 +182,7 @@ function createReviewLoopApi(deps = {}) {
     gitlabAvailable = false,
     gitlabGet,
     gitlabGetPages,
+    gitlabPut,
     sendJson,
     allowedHosts: injectedAllowedHosts,
     stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
@@ -243,6 +271,47 @@ function createReviewLoopApi(deps = {}) {
     };
   }
 
+  function buildRunRecord(entry, body, stamp) {
+    const active = entry.activeRun && typeof entry.activeRun === 'object' ? entry.activeRun : {};
+    const extra = body.run && typeof body.run === 'object' ? body.run : {};
+    const startedAt = shortText(extra.startedAt, 40) || shortText(active.startedAt, 40) || stamp;
+    const finishedAt = shortText(extra.finishedAt, 40) || stamp;
+    const startMs = Date.parse(startedAt) || 0;
+    const endMs = Date.parse(finishedAt) || 0;
+    let durationMs = Number(extra.durationMs);
+    if (!Number.isFinite(durationMs) || durationMs < 0) {
+      durationMs = startMs && endMs ? Math.max(0, endMs - startMs) : 0;
+    }
+    const pidRaw = Number(extra.pid != null ? extra.pid : active.pid);
+    const exitRaw = extra.exitCode == null ? NaN : Number(extra.exitCode);
+    return {
+      runId: shortText(active.runId || extra.runId || body.jobId, 80),
+      jobId: shortText(active.jobId || body.jobId, 80),
+      round: Number(active.round) || 0,
+      runner: normalizeRunner(extra.runner || active.runner || entry.runner, defaultRunner),
+      model: shortText(extra.model || active.model || entry.model, 120),
+      resultStatus: shortText(body.status, 24) || 'paused',
+      blocker: shortText(body.blocker, 40),
+      reason: shortText(entry.lastReason, 300),
+      startedAt,
+      finishedAt,
+      durationMs: Math.min(Math.round(durationMs), 86_400_000),
+      pid: Number.isInteger(pidRaw) && pidRaw > 0 ? pidRaw : null,
+      exitCode: Number.isInteger(exitRaw) ? exitRaw : null,
+      beforeHead: shortText(extra.beforeHead, 64),
+      afterHead: shortText(extra.afterHead, 64),
+      worktreePath: shortText(extra.worktreePath || active.worktreePath, 300),
+      cwd: shortText(extra.cwd || active.cwd, 300),
+      command: shortText(extra.command || active.command, 500),
+      logPath: shortText(extra.logPath || active.logPath, 300),
+      dirtyAfter: Boolean(extra.dirtyAfter),
+      changedFiles: sanitizeChangedFiles(extra.changedFiles),
+      diffStat: shortText(extra.diffStat, 200),
+      commits: sanitizeRunCommits(extra.commits),
+      logTail: typeof body.logTail === 'string' ? body.logTail.slice(-RUN_LOG_TAIL_LIMIT) : '',
+    };
+  }
+
   function sanitizeItem(item) {
     if (!item) return null;
     return { ...item };
@@ -295,6 +364,7 @@ function createReviewLoopApi(deps = {}) {
     entry.status = 'paused_timeout';
     entry.lastReason = 'Mac Runner 执行超时未回报，已自动暂停';
     entry.activeJobId = '';
+    entry.activeRun = null;
     entry.pendingJob = null;
     entry.updatedAt = new Date(now()).toISOString();
     return true;
@@ -307,6 +377,9 @@ function createReviewLoopApi(deps = {}) {
       return entry;
     }
     if (entry.status === 'running' && !forceDispatch) {
+      return entry;
+    }
+    if (['paused_no_worktree', 'paused_stale_worktree', 'paused_dirty_worktree'].includes(entry.status) && !forceDispatch) {
       return entry;
     }
     if (!entry.enabled && !forceDispatch) {
@@ -365,7 +438,7 @@ function createReviewLoopApi(deps = {}) {
     const jobs = matchedPipeline
       ? await gitlabGetPages(`/projects/${projectEnc}/pipelines/${matchedPipeline.id}/jobs`)
       : [];
-    const { checkHtml, buildHtml, webAiReview } = summarizeJobs(jobs);
+    const { checkHtml, buildHtml, webAiReview, otherFailedJob } = summarizeJobs(jobs);
     const coreJobs = [checkHtml, buildHtml].filter(Boolean);
     const coreFailedJob = coreJobs.find((j) => FAILED_CI.has(j.status)) || null;
     const coreActive = coreJobs.some((j) => ACTIVE_CI.has(j.status));
@@ -380,6 +453,17 @@ function createReviewLoopApi(deps = {}) {
     const aiReviewSkipped = Boolean(entry.draft && webAiReview?.status === 'success' && !hasJobArtifacts(webAiReview));
     const aiReviewFailed = Boolean(webAiReview && FAILED_CI.has(webAiReview.status));
     const aiReviewActive = Boolean(webAiReview && ACTIVE_CI.has(webAiReview.status));
+    const pipelineFailedOther = !coreFailedJob && !otherFailedJob && !aiReviewFailed
+      && matchedPipeline?.status === 'failed';
+    const pipelineFailedJob = coreFailedJob
+      || otherFailedJob
+      || (pipelineFailedOther ? { name: 'pipeline', web_url: matchedPipeline?.web_url || '' } : null);
+
+    const mergeStatus = String(mr.detailed_merge_status || mr.merge_status || '').toLowerCase();
+    const mergeConflict = Boolean(mr.has_conflicts)
+      || ['conflict', 'need_rebase', 'cannot_be_merged'].includes(mergeStatus);
+    const conflictTitle = mergeStatus === 'need_rebase' ? 'MR 需要 rebase（无法快进合并）' : 'MR 存在合并冲突';
+    entry.mergeStatus = mergeStatus;
 
     const stats = analyzeDiscussions(Array.isArray(discussionsRaw) ? discussionsRaw : [], userId, aiUser);
     const discussionsAvailable = Array.isArray(discussionsRaw);
@@ -392,9 +476,9 @@ function createReviewLoopApi(deps = {}) {
 
     entry.diagnostics = {
       coreCi: {
-        status: coreStatus,
-        failedJobName: coreFailedJob?.name || '',
-        failedJobUrl: coreFailedJob?.web_url || '',
+        status: pipelineFailedJob ? 'failed' : coreStatus,
+        failedJobName: pipelineFailedJob?.name || '',
+        failedJobUrl: pipelineFailedJob?.web_url || '',
       },
       aiReviewJob: {
         status: aiReviewSkipped ? 'skipped_draft' : (webAiReview?.status || 'none'),
@@ -411,6 +495,10 @@ function createReviewLoopApi(deps = {}) {
         humanCount: stats.humanItems.length,
         humanAuthors,
       },
+      merge: {
+        status: mergeStatus,
+        conflict: mergeConflict,
+      },
     };
 
     const blockers = [];
@@ -421,6 +509,33 @@ function createReviewLoopApi(deps = {}) {
         title: `代码 CI 失败（${coreFailedJob.name}）`,
         url: coreFailedJob.web_url || matchedPipeline?.web_url || '',
         hint: '先修复代码检查或构建失败并重新推送',
+      });
+    }
+    if (otherFailedJob) {
+      blockers.push({
+        code: 'pipeline_failed',
+        severity: 'danger',
+        title: `流水线失败（${otherFailedJob.name}）`,
+        url: otherFailedJob.web_url || matchedPipeline?.web_url || '',
+        hint: '查看失败 job，修复并重新推送后继续',
+      });
+    }
+    if (pipelineFailedOther) {
+      blockers.push({
+        code: 'pipeline_failed',
+        severity: 'danger',
+        title: '流水线失败',
+        url: matchedPipeline?.web_url || '',
+        hint: '查看流水线日志，修复后继续',
+      });
+    }
+    if (mergeConflict) {
+      blockers.push({
+        code: 'merge_conflict',
+        severity: 'danger',
+        title: conflictTitle,
+        url: entry.webUrl || mr.web_url || '',
+        hint: '在 MR 中解决冲突或 rebase 后会自动继续',
       });
     }
     if (aiReviewFailed) {
@@ -452,6 +567,27 @@ function createReviewLoopApi(deps = {}) {
     }
     entry.blockers = blockers;
 
+    // Draft 属于硬拦截：不管 web-ai-review 是否被 draft-gate 跳过、是否已有产物，
+    // 都必须在服务端先停下，不能派给 Runner 后在脏 worktree 检查等环节才暴露。
+    if (entry.draft) {
+      entry.status = 'paused_draft';
+      entry.pendingJob = null;
+      entry.lastReason = 'MR 仍为 Draft，已暂停自动收敛；移除 Draft 标记后会自动继续';
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
+    // MR 与目标分支冲突 / 需要 rebase 时同样硬拦截：不派单、不判收敛。
+    if (mergeConflict) {
+      entry.status = 'paused_conflict';
+      entry.pendingJob = null;
+      entry.lastReason = `${conflictTitle}，已暂停自动收敛；解决后自动继续`;
+      entry.updatedAt = stamp;
+      saveState();
+      return entry;
+    }
+
     if (!matchedPipeline) {
       entry.status = 'waiting_pipeline';
       entry.pendingJob = null;
@@ -463,7 +599,7 @@ function createReviewLoopApi(deps = {}) {
       return entry;
     }
 
-    if (coreFailedJob) {
+    if (coreFailedJob || otherFailedJob || pipelineFailedOther) {
       entry.status = 'ci_failed';
       entry.pendingJob = null;
       entry.lastReason = blockers.map((b) => b.title).join('；');
@@ -472,7 +608,15 @@ function createReviewLoopApi(deps = {}) {
       return entry;
     }
 
-    if (ACTIVE_CI.has(matchedPipeline.status) || coreActive || aiReviewActive) {
+    // web-ai-review 已成功且未解决讨论已清零时直接判定收敛，
+    // 不因 check-e2e 等与评审无关的流水线 job 仍在运行而滞留在 waiting_ci；
+    // 但任一必过 job 失败都必须先停在 ci_failed，不能判收敛。
+    const coreAllSuccess = coreJobs.length > 0 && coreJobs.every((j) => j.status === 'success');
+    const aiReviewSuccess = Boolean(webAiReview && webAiReview.status === 'success' && !aiReviewSkipped);
+    const earlyConverged = coreAllSuccess && aiReviewSuccess && !otherFailedJob && !pipelineFailedOther
+      && discussionsAvailable && stats.totalCount === 0 && mr.blocking_discussions_resolved !== false;
+
+    if ((ACTIVE_CI.has(matchedPipeline.status) && !earlyConverged) || coreActive || aiReviewActive) {
       entry.status = 'waiting_ci';
       entry.pendingJob = null;
       entry.lastReason = aiReviewActive
@@ -525,11 +669,22 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (stats.actionableAiItems.length === 0) {
-      entry.status = 'waiting_review';
       entry.pendingJob = null;
-      entry.lastReason = stats.aiItems.length > 0
-        ? `剩余 ${stats.aiItems.length} 条 ${aiUser} 讨论已回复，等待下轮复核或人工确认`
-        : 'MR 存在未解决阻塞状态，等待 GitLab 同步';
+      const keepsRebuttal = entry.status === 'paused_rebutted'
+        && entry.lastDispatchedSha && entry.lastDispatchedSha === headSha;
+      const reviewFinishedWithoutClosing = Boolean(webAiReview && webAiReview.status === 'success' && !aiReviewSkipped)
+        && stats.aiItems.length > 0;
+      if (keepsRebuttal) {
+        // 纯反驳已回复并回读，保持等待人工确认，不被巡检覆盖
+      } else if (reviewFinishedWithoutClosing) {
+        entry.status = 'paused_confirm_resolve';
+        entry.lastReason = `web-ai-review 已结束，仍有 ${stats.aiItems.length} 条 ${aiUser} 讨论已回复但未关闭，请确认后关闭讨论`;
+      } else {
+        entry.status = 'waiting_review';
+        entry.lastReason = stats.aiItems.length > 0
+          ? `剩余 ${stats.aiItems.length} 条 ${aiUser} 讨论已回复，等待下轮复核或人工确认`
+          : 'MR 存在未解决阻塞状态，等待 GitLab 同步';
+      }
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -545,7 +700,7 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (!forceDispatch && entry.lastDispatchedSha && entry.lastDispatchedSha === headSha) {
-      if (!['paused_rebutted', 'paused_agent', 'paused_timeout'].includes(entry.status)) {
+      if (!['paused_rebutted', 'paused_agent', 'paused_timeout', 'paused_cancelled', 'paused_no_worktree', 'paused_stale_worktree', 'paused_dirty_worktree'].includes(entry.status)) {
         entry.status = 'waiting_review';
         entry.lastReason = `当前提交 ${headSha.slice(0, 7)} 已处理过，等待新提交或手动触发`;
       }
@@ -672,11 +827,15 @@ function createReviewLoopApi(deps = {}) {
         status: 'watching',
         lastDispatchedSha: '',
         activeJobId: '',
+        activeRun: null,
+        runs: [],
         pendingJob: null,
         startedAt: null,
         lastCheckedAt: null,
         lastReason: '',
         lastError: '',
+        worktreeRequest: null,
+        worktreeSyncRequest: null,
         logTail: '',
         aiCount: 0,
         humanCount: 0,
@@ -698,6 +857,8 @@ function createReviewLoopApi(deps = {}) {
         entry.enabled = body.enabled;
         if (!entry.enabled) {
           entry.pendingJob = null;
+          entry.worktreeRequest = null;
+          entry.worktreeSyncRequest = null;
           if (entry.status !== 'running') {
             entry.status = 'disabled';
             entry.lastReason = '已手动暂停托管';
@@ -763,7 +924,10 @@ function createReviewLoopApi(deps = {}) {
       entry.round = 0;
       entry.lastDispatchedSha = '';
       entry.activeJobId = '';
+      entry.activeRun = null;
       entry.pendingJob = null;
+      entry.worktreeRequest = null;
+      entry.worktreeSyncRequest = null;
       entry.lastError = '';
       entry.status = 'watching';
       entry.lastReason = '已重置轮次并恢复托管';
@@ -778,6 +942,120 @@ function createReviewLoopApi(deps = {}) {
         }
       }
       return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/worktree/prepare') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (entry.status === 'running') {
+        return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要准备 worktree' });
+      }
+      const branch = String(entry.sourceBranch || '').trim();
+      if (!branch) {
+        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+      }
+      const stamp = new Date(now()).toISOString();
+      const requestedAt = Date.parse(entry.worktreeRequest?.requestedAt || '') || 0;
+      if (!entry.worktreeRequest || !requestedAt || now() - requestedAt >= 120_000) {
+        entry.worktreeRequest = {
+          id: 'wt-' + crypto.randomBytes(6).toString('hex'),
+          requestedAt: stamp,
+        };
+        if (entry.status === 'paused_agent' && /worktree/i.test(String(entry.lastReason || ''))) {
+          entry.status = 'paused_no_worktree';
+        }
+        entry.lastReason = `已请求 Runner 准备分支 ${branch} 的 worktree，等待下次心跳处理…`;
+        entry.lastError = '';
+        entry.updatedAt = stamp;
+        saveState();
+      }
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/worktree/sync') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (entry.status === 'running') {
+        return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要同步 worktree' });
+      }
+      const branch = String(entry.sourceBranch || '').trim();
+      if (!branch) {
+        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+      }
+      const stamp = new Date(now()).toISOString();
+      const requestedAt = Date.parse(entry.worktreeSyncRequest?.requestedAt || '') || 0;
+      if (!entry.worktreeSyncRequest || !requestedAt || now() - requestedAt >= 120_000) {
+        if (entry.status === 'paused_agent' && /本地工作(?:区|树)HEAD\s+[0-9a-f]+\s*与远端MR head\s+[0-9a-f]+\s*不一致/i.test(String(entry.lastReason || ''))) {
+          entry.status = 'paused_stale_worktree';
+        }
+        entry.worktreeSyncRequest = {
+          id: 'ws-' + crypto.randomBytes(6).toString('hex'),
+          requestedAt: stamp,
+        };
+        entry.lastReason = `已请求 Runner 将分支 ${branch} 的 worktree 同步到远端最新提交，完成后会自动重新入队…`;
+        entry.lastError = '';
+        entry.updatedAt = stamp;
+        saveState();
+      }
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/discussions/resolve') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry.enabled) return sendJson(res, 400, { error: '托管已暂停，请先恢复托管' });
+      if (['running', 'queued'].includes(entry.status)) {
+        return sendJson(res, 409, { error: '该 MR 正在执行任务，请稍后再试' });
+      }
+      if (!['paused_confirm_resolve', 'waiting_review'].includes(entry.status)) {
+        return sendJson(res, 400, { error: '当前状态不需要确认关闭讨论' });
+      }
+      if (typeof gitlabPut !== 'function') {
+        return sendJson(res, 503, { error: '当前服务未配置 GitLab 写权限' });
+      }
+      const projectEnc = encodeURIComponent(entry.projectId);
+      const mr = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}`);
+      if (mr.state !== 'opened') return sendJson(res, 409, { error: `MR 已处于 ${mr.state} 状态` });
+      const headSha = mr.diff_refs?.head_sha || mr.sha || '';
+      const pipelines = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}/pipelines`, {
+        per_page: 10,
+        sort: 'desc',
+      });
+      const matchedPipeline = (Array.isArray(pipelines) ? pipelines : []).find((p) => !headSha || p.sha === headSha) || null;
+      if (!matchedPipeline) return sendJson(res, 400, { error: '当前提交还没有匹配的流水线，无法确认复审结果' });
+      const jobs = await gitlabGetPages(`/projects/${projectEnc}/pipelines/${matchedPipeline.id}/jobs`);
+      const { webAiReview } = summarizeJobs(jobs);
+      const aiReviewOk = Boolean(webAiReview && webAiReview.status === 'success' && hasJobArtifacts(webAiReview));
+      if (!aiReviewOk) {
+        return sendJson(res, 400, { error: '当前提交的 web-ai-review 尚未成功完成（或被跳过），暂不能关闭讨论' });
+      }
+      const discussionsRaw = await gitlabGetPages(`/projects/${projectEnc}/merge_requests/${entry.iid}/discussions`);
+      if (!Array.isArray(discussionsRaw)) return sendJson(res, 502, { error: '无法拉取 MR 讨论列表' });
+      const userId = await currentGitLabUserId();
+      const stats = analyzeDiscussions(discussionsRaw, userId, aiUser);
+      if (stats.humanItems.length > 0) {
+        return sendJson(res, 409, { error: '仍存在人类 Reviewer 未解决评论，请先在 MR 中处理' });
+      }
+      const eligible = stats.aiItems.filter((item) => item.lastReplyIsCurrentUser);
+      if (!eligible.length) {
+        return sendJson(res, 400, { error: `没有已回复待关闭的 ${aiUser} 讨论` });
+      }
+      const resolvedIds = [];
+      for (const item of eligible) {
+        if (!item.discussionId) continue;
+        await gitlabPut(`/projects/${projectEnc}/merge_requests/${entry.iid}/discussions/${encodeURIComponent(item.discussionId)}?resolved=true`, { resolved: true });
+        resolvedIds.push(item.discussionId);
+      }
+      const stamp = new Date(now()).toISOString();
+      entry.lastReason = `已关闭 ${resolvedIds.length} 条 ${aiUser} 讨论`;
+      entry.lastError = '';
+      entry.updatedAt = stamp;
+      saveState();
+      await evaluateManagedMr(entry, { forceDispatch: false });
+      return sendJson(res, 200, { ok: true, resolved: resolvedIds, item: sanitizeItem(entry), state: buildPublicState(access) });
     }
 
     if (req.method === 'DELETE' && pathname === '/api/review-loop/watch') {
@@ -829,13 +1107,14 @@ function createReviewLoopApi(deps = {}) {
             claude: sanitizeModelList(body.models.claude),
           }
         : (state.runner?.models || { agy: [], claude: [] });
+      const reportedWorktrees = Array.isArray(body.worktrees) ? body.worktrees.slice(0, 100) : null;
       state.runner = {
         name: String(body.name || 'mac-runner').slice(0, 80),
         host: String(body.host || '').slice(0, 120),
         pid: Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null,
         startedAt: typeof body.startedAt === 'string' ? body.startedAt : (state.runner?.startedAt || null),
         capabilities: Array.isArray(body.capabilities) ? body.capabilities.filter((c) => VALID_RUNNERS.has(c)) : [],
-        worktrees: Array.isArray(body.worktrees) ? body.worktrees.slice(0, 100) : (state.runner?.worktrees || []),
+        worktrees: reportedWorktrees || (state.runner?.worktrees || []),
         models: nextModels,
         busyJobId,
         lastSeenAt: stamp,
@@ -845,7 +1124,48 @@ function createReviewLoopApi(deps = {}) {
         restartId = state.runnerControl.restartRequestedAt;
         state.runnerControl.restartRequestedAt = '';
       }
+      const awakened = [];
+      if (reportedWorktrees && !busyJobId) {
+        for (const item of Object.values(state.items)) {
+          if (!item.enabled || item.status !== 'paused_no_worktree' || item.worktreeRequest) continue;
+          if (!item.sourceBranch || !reportedWorktrees.includes(item.sourceBranch)) continue;
+          item.status = 'watching';
+          item.lastError = '';
+          item.lastReason = `检测到分支 ${item.sourceBranch} 已有 worktree，正在重新检查并排队…`;
+          item.updatedAt = stamp;
+          awakened.push(item);
+        }
+      }
+      const worktreeRequests = Object.values(state.items)
+        .filter((item) => item.enabled && item.status === 'paused_no_worktree' && item.worktreeRequest && item.sourceBranch)
+        .map((item) => ({
+          requestId: item.worktreeRequest.id,
+          key: item.key,
+          sourceBranch: item.sourceBranch,
+          projectId: item.projectId,
+          iid: item.iid,
+        }))
+        .slice(0, 10);
+      const worktreeSyncRequests = Object.values(state.items)
+        .filter((item) => item.enabled && item.worktreeSyncRequest && item.sourceBranch)
+        .map((item) => ({
+          requestId: item.worktreeSyncRequest.id,
+          key: item.key,
+          sourceBranch: item.sourceBranch,
+          projectId: item.projectId,
+          iid: item.iid,
+        }))
+        .slice(0, 10);
       saveState();
+      for (const item of awakened) {
+        try {
+          await evaluateManagedMr(item, { forceDispatch: true });
+        } catch (err) {
+          item.lastError = err.message;
+          item.updatedAt = new Date(now()).toISOString();
+          saveState();
+        }
+      }
       return sendJson(res, 200, {
         ok: true,
         serverTime: stamp,
@@ -853,6 +1173,8 @@ function createReviewLoopApi(deps = {}) {
           paused: Boolean(state.runnerControl.paused),
           cancelJobId: state.runnerControl.cancelJobId || '',
           restartId,
+          worktreeRequests,
+          worktreeSyncRequests,
         },
       });
     }
@@ -877,6 +1199,20 @@ function createReviewLoopApi(deps = {}) {
       target.logTail = '';
       target.lastError = '';
       target.lastReason = `Runner（${job.runner}）正在执行第 ${job.round}/${target.maxRounds} 轮`;
+      target.activeRun = {
+        runId: job.jobId,
+        jobId: job.jobId,
+        round: job.round,
+        runner: job.runner,
+        model: job.model || '',
+        startedAt: stamp,
+        pid: null,
+        worktreePath: '',
+        cwd: '',
+        command: '',
+        logPath: '',
+        logTail: '',
+      };
       target.updatedAt = stamp;
       saveState();
       return sendJson(res, 200, { job });
@@ -893,6 +1229,21 @@ function createReviewLoopApi(deps = {}) {
         entry.logTail = body.logTail.slice(-8000);
       }
       if (body.phase === 'progress') {
+        const active = entry.activeRun && typeof entry.activeRun === 'object' ? entry.activeRun : null;
+        if (active) {
+          const pidNum = Number(body.pid);
+          if (Number.isInteger(pidNum) && pidNum > 0) active.pid = pidNum;
+          if (body.event === 'started') {
+            if (typeof body.startedAt === 'string' && body.startedAt.trim()) active.startedAt = shortText(body.startedAt, 40);
+            if (typeof body.worktreePath === 'string') active.worktreePath = shortText(body.worktreePath, 300);
+            if (typeof body.cwd === 'string') active.cwd = shortText(body.cwd, 300);
+            if (typeof body.command === 'string') active.command = shortText(body.command, 500);
+            if (typeof body.logPath === 'string') active.logPath = shortText(body.logPath, 300);
+            if (typeof body.runner === 'string') active.runner = normalizeRunner(body.runner, entry.runner || defaultRunner);
+            if (typeof body.model === 'string') active.model = shortText(body.model, 120);
+          }
+          if (typeof body.logTail === 'string') active.logTail = body.logTail.slice(-RUN_LOG_TAIL_LIMIT);
+        }
         entry.updatedAt = stamp;
         saveState();
         return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
@@ -900,6 +1251,7 @@ function createReviewLoopApi(deps = {}) {
 
       const resultStatus = String(body.status || 'paused');
       const reason = String(body.reason || '').trim();
+      const blocker = String(body.blocker || '').trim();
       if (state.runnerControl.cancelJobId === jobId) {
         state.runnerControl.cancelJobId = '';
       }
@@ -930,11 +1282,99 @@ function createReviewLoopApi(deps = {}) {
       } else if (body.humanBlocked) {
         entry.status = 'paused_human';
         entry.lastReason = reason || '存在人类评论，已暂停等待人工处理';
+      } else if (blocker === 'timeout' || (resultStatus === 'paused' && /超时终止|超时未回报/.test(reason))) {
+        entry.status = 'paused_timeout';
+        entry.lastReason = reason || 'Runner 执行超时，已暂停';
+      } else if (blocker === 'cancelled' || (resultStatus === 'paused' && /手动中止当前任务/.test(reason))) {
+        entry.status = 'paused_cancelled';
+        entry.lastReason = reason || '已在看板手动中止当前任务';
+      } else if (blocker === 'dirty_worktree' || (resultStatus === 'paused' && /worktree \(.*\) 存在未提交改动|worktree.*未提交改动/.test(reason))) {
+        entry.status = 'paused_dirty_worktree';
+        entry.lastReason = reason || 'worktree 存在未提交改动，已安全暂停';
+      } else if (blocker === 'stale_worktree' || (resultStatus === 'paused' && /本地工作(?:区|树)HEAD\s+[0-9a-f]+\s*与远端MR head\s+[0-9a-f]+\s*不一致/i.test(reason))) {
+        entry.status = 'paused_stale_worktree';
+        entry.lastReason = reason || `本地 worktree 与远端 MR head 不一致，请点击「同步 worktree 并继续」`;
+      } else if (blocker === 'no_worktree' || (resultStatus === 'paused' && /worktree/i.test(reason) && /(未找到|缺少)/.test(reason))) {
+        entry.status = 'paused_no_worktree';
+        entry.lastReason = reason || `本机未找到分支 ${entry.sourceBranch} 对应的 worktree，请在控制台点击「准备 worktree」`;
       } else {
         entry.status = 'paused_agent';
         entry.lastReason = reason || 'Runner 执行暂停，请查看日志确认';
       }
 
+      const runRecord = buildRunRecord(entry, body, stamp);
+      const runHistory = Array.isArray(entry.runs) ? entry.runs : [];
+      runHistory.unshift(runRecord);
+      entry.runs = runHistory.slice(0, MAX_STORED_RUNS);
+      entry.activeRun = null;
+
+      saveState();
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-result') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      const requestId = String(body.requestId || '');
+      if (!entry.worktreeRequest || entry.worktreeRequest.id !== requestId) {
+        return sendJson(res, 200, { ok: true, ignored: true });
+      }
+      const stamp = new Date(now()).toISOString();
+      entry.worktreeRequest = null;
+      entry.updatedAt = stamp;
+      if (body.ok) {
+        const worktreePath = String(body.path || '').trim();
+        entry.lastError = '';
+        entry.status = 'watching';
+        entry.lastReason = `已准备分支 ${entry.sourceBranch} 的 worktree${worktreePath ? `（${worktreePath}）` : ''}，正在重新检查并排队…`;
+        saveState();
+        try {
+          await evaluateManagedMr(entry, { forceDispatch: true });
+        } catch (err) {
+          entry.lastError = err.message;
+          entry.updatedAt = new Date(now()).toISOString();
+          saveState();
+        }
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+      }
+      const message = String(body.message || '准备 worktree 失败').trim().slice(0, 400);
+      entry.lastError = `准备 worktree 失败：${message}`;
+      entry.lastReason = `准备 worktree 失败：${message}`;
+      saveState();
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-sync-result') {
+      const key = normalizeMrKey(body.key);
+      const entry = state.items[key];
+      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      const requestId = String(body.requestId || '');
+      if (!entry.worktreeSyncRequest || entry.worktreeSyncRequest.id !== requestId) {
+        return sendJson(res, 200, { ok: true, ignored: true });
+      }
+      const stamp = new Date(now()).toISOString();
+      entry.worktreeSyncRequest = null;
+      entry.updatedAt = stamp;
+      if (body.ok) {
+        const head = shortText(body.headSha, 64);
+        if (/^[0-9a-f]{7,64}$/i.test(head)) entry.headSha = head;
+        entry.lastError = '';
+        entry.status = 'watching';
+        entry.lastReason = `已同步 worktree ${entry.sourceBranch} 到 ${head ? head.slice(0, 7) : '远端最新提交'}，正在重新检查并排队…`;
+        saveState();
+        try {
+          await evaluateManagedMr(entry, { forceDispatch: true });
+        } catch (err) {
+          entry.lastError = err.message;
+          entry.updatedAt = new Date(now()).toISOString();
+          saveState();
+        }
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+      }
+      const message = String(body.message || '同步 worktree 失败').trim().slice(0, 400);
+      entry.lastError = `同步 worktree 失败：${message}`;
+      entry.lastReason = `同步 worktree 失败：${message}`;
       saveState();
       return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
     }

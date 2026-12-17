@@ -135,8 +135,8 @@ function parseGlabHosts(file) {
 // HTTP 工具
 // ────────────────────────────────────────────────────────────
 
-/** 通用 GET JSON 请求，根据 URL 协议自动选择 http/https */
-function getJson(urlStr, headers = {}, timeoutMs = 15000) {
+/** 通用 JSON 请求，根据 URL 协议自动选择 http/https；支持 GET / PUT / POST */
+function getJson(urlStr, headers = {}, timeoutMs = 15000, method = 'GET', payload = '') {
   return new Promise((resolve, reject) => {
     const url = new URL(urlStr);
     const transport = url.protocol === 'https:' ? https : http;
@@ -144,7 +144,7 @@ function getJson(urlStr, headers = {}, timeoutMs = 15000) {
       {
         hostname: url.hostname,
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
-        method: 'GET',
+        method,
         path: url.pathname + url.search,
         headers: {
           'User-Agent': 'redmine-dashboard/2.0',
@@ -174,7 +174,7 @@ function getJson(urlStr, headers = {}, timeoutMs = 15000) {
     );
     req.on('error', reject);
     req.on('timeout', () => req.destroy(new Error('请求超时 (15s)')));
-    req.end();
+    req.end(payload || undefined);
   });
 }
 
@@ -191,6 +191,51 @@ async function redmineGet(endpoint, params = {}, timeoutMs = 15000) {
     error.statusCode = e.statusCode;
     throw error;
   }
+}
+
+function getText(urlStr, headers = {}, timeoutMs = 15000, maxBytes = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(urlStr);
+    const transport = url.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      {
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        method: 'GET',
+        path: url.pathname + url.search,
+        headers: {
+          'User-Agent': 'redmine-dashboard/2.0',
+          Accept: 'text/plain, */*',
+          ...headers,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        let bytes = 0;
+        res.on('data', (chunk) => {
+          if (bytes >= maxBytes) return;
+          const remaining = maxBytes - bytes;
+          const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+          chunks.push(slice);
+          bytes += slice.length;
+        });
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode >= 400) {
+            const error = new Error(`HTTP ${res.statusCode}: ${text.slice(0, 200)}`);
+            error.statusCode = res.statusCode;
+            reject(error);
+            return;
+          }
+          resolve(text);
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('请求超时 (15s)')));
+    req.end();
+  });
 }
 
 /** GitLab REST GET，保留分页响应头 */
@@ -210,6 +255,36 @@ async function gitlabRequest(endpoint, params = {}) {
 async function gitlabGet(endpoint, params) {
   const { data } = await gitlabRequest(endpoint, params);
   return data;
+}
+
+async function gitlabGetText(endpoint) {
+  try {
+    return await getText(`${GITLAB_URL}/api/v4${endpoint}`, {
+      'PRIVATE-TOKEN': GITLAB_TOKEN,
+    });
+  } catch (e) {
+    const error = new Error(`GitLab ${e.message}`);
+    error.statusCode = e.statusCode;
+    throw error;
+  }
+}
+
+/** GitLab REST PUT（仅用于讨论 resolve 等明确写操作，需 token 具备 api scope） */
+async function gitlabPut(endpoint, body) {
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  const headers = { 'PRIVATE-TOKEN': GITLAB_TOKEN };
+  if (payload) {
+    headers['Content-Type'] = 'application/json';
+    headers['Content-Length'] = Buffer.byteLength(payload);
+  }
+  try {
+    const { data } = await getJson(`${GITLAB_URL}/api/v4${endpoint}`, headers, 15000, 'PUT', payload);
+    return data;
+  } catch (e) {
+    const error = new Error(`GitLab ${e.message}`);
+    error.statusCode = e.statusCode;
+    throw error;
+  }
 }
 
 /** 带并发上限的 map，失败即整体失败 */
@@ -736,6 +811,8 @@ const reviewLoop = createReviewLoopApi({
   gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
   gitlabGet,
   gitlabGetPages,
+  gitlabGetText,
+  gitlabPut,
   sendJson: (res, status, data) => sendJson(res, status, data),
 });
 

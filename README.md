@@ -161,12 +161,22 @@ nssm start redmine-board
    DASHBOARD_URL=http://172.16.3.177:7788
    REVIEW_LOOP_TOKEN=<与服务端一致>
    RUNNER_REPOS=/Users/shiwj/Documents/workspace/Scutech/dbackup2
+   # 可选：看板「准备 worktree」自动创建 worktree 的根目录，默认 ~/.local/state/mr-review-loop/worktrees
+   # RUNNER_WORKTREE_ROOT=/Users/shiwj/.codex/worktrees
+   # 可选：claude 无人值守权限（默认 dontAsk；走非 Claude 网关时 auto 模式无法做服务端安全检查，会拒绝 Bash）
+   # CLAUDE_PERMISSION_MODE=dontAsk
+   # CLAUDE_ALLOWED_TOOLS=Bash,Read,Edit,Write,Glob,Grep,TodoWrite,Skill,WebFetch,WebSearch
    ```
    然后运行 `node review-loop-runner.js`；或使用 macOS `LaunchAgent` 注册开机自启与崩溃保活：
    ```bash
    bash runner-service.sh install   # 安装并立即启动（支持 start/stop/restart/status/logs/uninstall）
    ```
 3. **浏览器看板**：点击工作台顶部「自动收敛」按钮打开 Runner 控制台，填入同一 `REVIEW_LOOP_TOKEN` 后，即可查看本机 Runner 的 PID / 运行时长 / 已检出分支、在看板内直接「暂停接单 / 恢复 / 中止当前任务 / 重启 Runner」，并在任意开放 MR 上开启托管及随时切换 `agy` / `claude`。
+   - 若托管 MR 的源分支尚未在本机检出为 worktree，Runner 会将托管项置为「缺少 worktree」而不是笼统的执行失败，并写入任务日志；在看板点击「准备 worktree」后，Runner 会在下次心跳自动创建本地或远端已有分支的 worktree（不会自动 fetch、不会动脏工作区），成功后会重新检查并自动入队，也可以手工建好后等待心跳自动唤醒。
+   - 若远端分支被 rebase/更新导致本地 worktree HEAD 与 MR head 不一致，Runner 预检会直接置为「本地 worktree 与远端不一致」；在看板点击「同步 worktree 并继续」后，Runner 仅在 worktree 干净时 fetch 源分支并 reset 到远端最新提交，然后自动重新入队。
+   - 状态与主操作统一：预检类暂停（缺 worktree / worktree 落后 / worktree 脏）不会被定时巡检冲掉，并分别映射为「准备 worktree」「同步 worktree 并继续」「清理后重试」；Draft、人类评论、CI/AI 审查失败给对应 MR 链接；轮数上限给「重置轮次并继续」；超时/手动中止/通用暂停给「重新执行」。Draft 在服务端硬拦截（即使 `web-ai-review` 已有产物也不派单）；Runner 脏检查会忽略未跟踪的 `.DS_Store` / `Thumbs.db` / `.workbuddy/` 杂项，其余改动会在暂停原因中列明。
+   - 收敛与关闭讨论：check-html / build-html / web-ai-review 均成功且未解决讨论清零时立即判为收敛，不等待 check-e2e 等其他 job（但任一必过 job 失败或整条流水线 failed 时会停在 `ci_failed`，不会误判收敛）；MR 存在合并冲突或需要 rebase 时进入 `paused_conflict`，不派单也不判收敛，解决后下次巡检自动恢复；`code-ai` 讨论按 web-code-review 规范由下一轮 `web-ai-review` 复核后自动 resolve，若复审结束但讨论仍未关闭则进入「待确认关闭」，看板提供「确认已解决并关闭讨论」（仅处理已回复的 `code-ai` 讨论，存在人类评论时拒绝）。
+   - 可观测性：控制台展示当前 AI 会话的执行器/模型、子进程 PID、工作目录、启动命令与每 5 秒刷新的实时输出；每次执行结束后保留最近 8 条会话记录，包含耗时、退出码、结果原因、commit、改动文件列表、diff stat 与日志尾部。
 
 ## 实现原理（进阶）
 

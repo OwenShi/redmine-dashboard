@@ -73,12 +73,10 @@ function dashboard() {
     tab: hasWorkbench ? 'workbench' : 'board',
     viewRequests: {
       board: { id: 0, loading: false, syncing: false, error: '' },
-      recent: { id: 0, loading: false, syncing: false, error: '' },
     },
     mrRequestId: 0,
     user: null,
     overview: null,
-    recent: null,
     mrs: [],
     mrStatus: null,   // { available, error, count, openCount, truncated, fetchedAt }
     pipelines: {},    // 'pid!iid' -> { loading, kind, status, id, ref, sha, duration, finishedAt, webUrl }
@@ -91,7 +89,7 @@ function dashboard() {
     drawerKey: '',
     board: { groups: [], projects: [], statusCounts: {}, attentionCounts: {}, total: 0, linked: 0 },
     attentionShortcuts: [
-      { key: 'overdue', label: '已逾期', icon: '#i-warn' },
+
       { key: 'due', label: '7 天内到期', icon: '#i-cal' },
       { key: 'merge', label: '待合并', icon: '#i-mr', needsMr: true },
       { key: 'draft', label: '草稿 MR', icon: '#i-mr', needsMr: true },
@@ -102,20 +100,15 @@ function dashboard() {
     // ── 偏好（沿用旧 localStorage key，升级不丢折叠偏好）──
     statusScope: localStorage.getItem('rb_scope') || 'open',
     boardDays: localStorage.getItem('rb_board_days') || '90',
-    recentDays: localStorage.getItem('rb_days') || '7',
     sortBy: localStorage.getItem('rb_sort') || 'recent',
     search: '',
     filterTracker: '*',
     filterProject: '',
     filterStatus: '',
     filterAttention: '',
-    recentProject: '',
-    recentTracker: '*',
-    recentStatus: '',
     filteredCollapsed: {},
     collapsed: JSON.parse(localStorage.getItem('rb_collapsed') || '{}'),
     collapsedColumns: JSON.parse(localStorage.getItem('rb_collapsed_columns') || '{}'),
-    defaultCollapsedStatuses: ['resolved', 'resolve', 'testable'],
 
     get loading() {
       if (this.tab === 'workbench') return this.wb.loading;
@@ -141,22 +134,94 @@ function dashboard() {
         this.tab = this.hasWorkbench ? 'workbench' : 'board';
         if (this.hasWorkbench) this.wb.config = { ...config, local: config.local ?? true };
       }
+      this.applyUrlState();
+      this._urlReady = true;
       this.refreshAll(false);
+      window.addEventListener('popstate', () => this.applyUrlState(true));
       // 自动同步：每 5 分钟，仅页面可见时
       setInterval(() => {
         if (document.visibilityState === 'visible') this.refreshAll(false);
       }, 300000);
     },
 
+    buildUrlQuery() {
+      const q = new URLSearchParams();
+      const tab = this.tab === 'recent' ? 'board' : this.tab;
+      if (tab && tab !== 'workbench') q.set('tab', tab);
+      if (tab === 'workbench') {
+        const wb = this.wb;
+        if (wb.section && wb.section !== 'queue') q.set('section', wb.section);
+        if (wb.queue && wb.queue !== 'action') q.set('queue', wb.queue);
+        if (wb.project) q.set('project', wb.project);
+        if (wb.version) q.set('version', wb.version);
+        if (wb.tags.length) q.set('tags', wb.tags.join(','));
+        if (wb.search.trim()) q.set('q', wb.search.trim());
+        if (wb.selected) q.set('selected', wb.selected);
+      }
+      return q.toString();
+    },
+    syncUrl() {
+      if (!this._urlReady) return;
+      if (typeof history === 'undefined' || !history.replaceState) return;
+      const qs = this.buildUrlQuery();
+      const next = location.pathname + (qs ? '?' + qs : '') + location.hash;
+      if (next === location.pathname + location.search + location.hash) return;
+      try { history.replaceState(history.state, '', next); } catch {}
+    },
+    applyUrlState(fromPop = false) {
+      const params = new URLSearchParams(location.search);
+      const tab = params.get('tab');
+      if (tab === 'board' || tab === 'loop' || tab === 'workbench') {
+        if (this.hasWorkbench || tab === 'board') this.tab = tab;
+      } else if (params.has('tab')) {
+        this.tab = this.hasWorkbench ? 'workbench' : 'board';
+      }
+      if (fromPop && this.tab === 'board' && !this.overview) this.loadOverview();
+      if (this.tab === 'loop' && this.hasWorkbench) { this.loadReviewLoopState(); this.scheduleReviewLoopRefresh(); }
+      if (this.tab === 'workbench' || params.has('queue') || params.has('project') || params.has('q') || params.has('tags') || params.has('selected')) {
+        const wb = this.wb;
+        wb.section = params.get('section') === 'brief' ? 'brief' : 'queue';
+        const queue = params.get('queue');
+        wb.queue = ['action', 'waiting', 'done'].includes(queue) ? queue : 'action';
+        wb.project = params.get('project') || '';
+        wb.version = params.get('version') || '';
+        wb.tags = (params.get('tags') || '').split(',').filter(Boolean);
+        wb.search = params.get('q') || '';
+        wb.selected = params.get('selected') || '';
+        if (this.hasWorkbench) {
+          if (!this.wb.fetchedAt) this.refreshWorkbench();
+          else { this.updateWorkbenchProjection(); }
+          this.$nextTick(() => { if (wb.selected) this.autoLoadActiveDiscussions(); });
+        }
+      }
+    },
+    onTabKeydown(e) {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const items = [...this.$el.querySelectorAll('.tab')].filter((el) => el.getClientRects().length && !el.hidden);
+      if (!items.length) return;
+      e.preventDefault();
+      const index = Math.max(0, items.indexOf(e.target));
+      let next = index;
+      if (e.key === 'ArrowRight') next = (index + 1) % items.length;
+      else if (e.key === 'ArrowLeft') next = (index - 1 + items.length) % items.length;
+      else if (e.key === 'Home') next = 0;
+      else next = items.length - 1;
+      const id = items[next].id || '';
+      const map = { 'tab-workbench': 'workbench', 'tab-loop': 'loop', 'tab-board': 'board' };
+      this.switchTab(map[id] || 'board');
+      this.$nextTick(() => document.getElementById(id)?.focus());
+    },
+
     switchTab(t) {
+      if (t === 'recent') t = 'board';
       this.tab = t;
-      if (t === 'recent' && !this.recent && !this.syncing) this.loadRecent();
       if (t === 'board' && !this.overview && !this.syncing) this.loadOverview();
       if (t === 'workbench' && !this.wb.fetchedAt && !this.syncing) this.refreshWorkbench();
       if (t === 'loop' && this.hasWorkbench) {
         this.loadReviewLoopState();
         this.scheduleReviewLoopRefresh();
       }
+      this.syncUrl();
     },
 
     updateDashboardProjection() {
@@ -169,10 +234,6 @@ function dashboard() {
       const query = new URLSearchParams({ status: this.statusScope });
       if (this.statusScope !== 'open') query.set('days', this.boardDays || '90');
       return this.loadView('board', 'overview', query, force);
-    },
-
-    loadRecent(force = false) {
-      return this.loadView('recent', 'recent', new URLSearchParams({ days: this.recentDays }), force);
     },
 
     async loadView(view, field, query, force) {
@@ -192,11 +253,10 @@ function dashboard() {
             this.wb.mine = Object.values(data.grouped || {}).flatMap((status) => Object.values(status).flat());
           }
         }
-        if (view === 'recent') this.syncRecentFilters(data);
         this[field] = data;
       } catch (e) {
         if (request.id === id) {
-          request.error = (view === 'board' ? '加载看板失败：' : '加载近期动态失败：') + e.message;
+          request.error = '加载看板失败：' + e.message;
         }
       } finally {
         if (request.id === id) {
@@ -225,8 +285,7 @@ function dashboard() {
       if (this.tab === 'loop') return this.loadReviewLoopState();
       this.loadMrs(force);
       if (this.hasWorkbench) this.loadReviewLoopState();
-      if (this.tab === 'recent') this.loadRecent(force);
-      else this.loadOverview(force);
+      this.loadOverview(force);
     },
 
     onScopeChange(scope) {
@@ -246,21 +305,14 @@ function dashboard() {
       this.loadOverview();
     },
 
-    onDaysChange(days) {
-      this.recentDays = days;
-      localStorage.setItem('rb_days', this.recentDays);
-      this.recent = null;
-      this.loadRecent();
-    },
-
     onSortChange(sort) {
       this.sortBy = sort;
       localStorage.setItem('rb_sort', sort);
       if (!this.overview) return this.loadOverview();
     },
 
-    async api(path) {
-      const res = await fetch(path);
+    async api(path, options) {
+      const res = await fetch(path, options);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
       return data;
@@ -371,9 +423,6 @@ function dashboard() {
     boardDaysLabel(d) {
       return ({ '30': '近 30 天', '90': '近 90 天', '180': '近 180 天', all: '全部' })[String(d)] || '近 90 天';
     },
-    recentDaysLabel(d) {
-      return `近 ${d} 天`;
-    },
     sortLabel(s) {
       return ({ recent: '最近更新', due: '截止日优先', priority: '优先级从高到低' })[s] || '最近更新';
     },
@@ -392,12 +441,8 @@ function dashboard() {
       if (!this.filterProject) return '所有项目';
       return this.board.projects.find((p) => p.key === this.filterProject)?.name || '所有项目';
     },
-    get recentProjectLabel() {
-      if (!this.recentProject) return '所有项目';
-      return this.recentProjects.find((p) => p.key === this.recentProject)?.name || '所有项目';
-    },
 
-    // ── 侧滑详情抽屉（看板 & 近期动态）──
+    // ── 侧滑详情抽屉（看板）──
     openDrawer(issue) {
       if (!issue || !issue.id) return;
       this.closeMenu();
@@ -429,18 +474,6 @@ function dashboard() {
         inQueue: false,
         closed: issue.is_closed === true,
       });
-    },
-
-    // ── 看板横向轨道滚动渐隐 ──
-    syncTrackFade(el) {
-      if (!el || !el.parentElement) return;
-      const wrap = el.parentElement;
-      const maxScroll = el.scrollWidth - el.clientWidth;
-      wrap.dataset.fadeLeft = el.scrollLeft > 4 ? '1' : '0';
-      wrap.dataset.fadeRight = maxScroll > 4 && el.scrollLeft < maxScroll - 4 ? '1' : '0';
-    },
-    syncAllTrackFades() {
-      for (const el of document.querySelectorAll('.status-cols')) this.syncTrackFade(el);
     },
 
     clearSlashGuard() {
@@ -482,7 +515,7 @@ function dashboard() {
       this.wb.role = '';
       this.wb.search = '';
       this.wb.viewId = '';
-      this.wb.tag = '';
+      this.wb.tags = [];
       this.selectWorkbench({ key, ref, item: this.wb.items[key] });
       this.$nextTick(() => {
         const entry = this.wb.entries.find((item) => item.key === key);
@@ -516,19 +549,6 @@ function dashboard() {
       if (this.filterProject && !Object.values(overview.grouped || {}).some((statuses) =>
         Object.values(statuses).some((issues) => issues.some((issue) => this.projectKey(issue) === this.filterProject))
       )) this.filterProject = '';
-    },
-
-    syncRecentFilters(recent) {
-      const issues = recent?.issues || [];
-      if (this.recentProject && !issues.some((issue) => this.projectKey(issue) === this.recentProject)) {
-        this.recentProject = '';
-      }
-      if (this.recentTracker !== '*' && !issues.some((issue) => issue.tracker === this.recentTracker)) {
-        this.recentTracker = '*';
-      }
-      if (this.recentStatus && !issues.some((issue) => issue.status === this.recentStatus)) {
-        this.recentStatus = '';
-      }
     },
 
     issueAttention(issue, linkedMrs, today) {
@@ -630,80 +650,6 @@ function dashboard() {
       sortBoardIssues(issues, this.sortBy);
     },
 
-    get recentProjects() {
-      const map = new Map();
-      const counts = new Map();
-      for (const issue of this.recent?.issues || []) {
-        const key = this.projectKey(issue);
-        if (!key) continue;
-        if (!map.has(key)) map.set(key, issue.project || key);
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
-      return [...map].map(([key, name]) => ({ key, name, count: counts.get(key) || 0 }))
-        .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-    },
-
-    get recentTrackers() {
-      const set = new Set();
-      for (const issue of this.recent?.issues || []) {
-        if (issue.tracker) set.add(issue.tracker);
-      }
-      return [...set];
-    },
-
-    get recentStatuses() {
-      const set = new Set();
-      for (const issue of this.recent?.issues || []) {
-        if (issue.status) set.add(issue.status);
-      }
-      return [...set].sort((a, b) => statusOrderRank(a) - statusOrderRank(b));
-    },
-
-    get hasRecentFilters() {
-      return Boolean(this.search.trim() || this.recentProject || this.recentTracker !== '*' || this.recentStatus);
-    },
-
-    clearRecentFilters() {
-      this.clearSearch();
-      this.recentProject = '';
-      this.recentTracker = '*';
-      this.recentStatus = '';
-    },
-
-    get recentFiltered() {
-      const query = this.searchQuery;
-      return (this.recent?.issues || []).filter((issue) =>
-        this.matchesSearch(issue, query)
-        && (!this.recentProject || this.projectKey(issue) === this.recentProject)
-        && (this.recentTracker === '*' || issue.tracker === this.recentTracker)
-        && (!this.recentStatus || issue.status === this.recentStatus)
-      );
-    },
-
-    get recentGroups() {
-      const now = new Date();
-      const today = calendarDay(now);
-      const groups = new Map();
-      for (const issue of this.recentFiltered) {
-        const date = new Date(issue.updated_on);
-        const day = calendarDay(date);
-        const key = Number.isFinite(day) ? day : 'unknown';
-        if (!groups.has(key)) {
-          const label = key === 'unknown' ? '日期未知' : this.activityDayLabel(date, today - day, now.getFullYear());
-          groups.set(key, { key, label, issues: [] });
-        }
-        groups.get(key).issues.push(issue);
-      }
-      return [...groups.values()];
-    },
-
-    activityDayLabel(date, daysAgo, currentYear) {
-      if (daysAgo === 0) return '今天';
-      if (daysAgo === 1) return '昨天';
-      const year = date.getFullYear() === currentYear ? '' : date.getFullYear() + '年';
-      return `${year}${date.getMonth() + 1}月${date.getDate()}日`;
-    },
-
     clearSearch() { this.search = ''; this.filteredCollapsed = {}; },
     clearBoardFilters() {
       this.clearSearch();
@@ -738,8 +684,7 @@ function dashboard() {
       const key = this.columnKey(group.key, statusName);
       if (this.hasQuickFilter) return Boolean(this.filteredCollapsed[key]);
       const legacyKey = this.columnKey(group.name, statusName);
-      return this.collapsedColumns[key] ?? this.collapsedColumns[legacyKey]
-        ?? this.defaultCollapsedStatuses.includes(statusName.trim().toLowerCase());
+      return this.collapsedColumns[key] ?? this.collapsedColumns[legacyKey] ?? false;
     },
     toggleColumn(group, statusName) {
       const key = this.columnKey(group.key, statusName);
@@ -797,9 +742,6 @@ function dashboard() {
     },
     toggleMrExpand(issue) {
       this.mrExpanded[issue.id] = !this.mrExpanded[issue.id];
-    },
-    recentMrs(issue) {
-      return this.mrsFor(issue).slice(0, 3);
     },
     mrChipClass(mr) {
       const stateMap = { opened: 'open', merged: 'merged', closed: 'closed', locked: 'locked' };
@@ -982,14 +924,14 @@ function dashboard() {
     dueClass(issue) {
       if (!this.isOpenTask(issue)) return '';
       const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return 'due-overdue';
+      if (days < 0) return '';
       if (days <= 7) return 'due-soon';
       return '';
     },
     formatDueDate(issue) {
       if (!this.isOpenTask(issue)) return issue.due_date;
       const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return `已逾期 ${-days} 天`;
+      if (days < 0) return issue.due_date;
       if (days === 0) return '今天到期';
       if (days === 1) return '明天到期';
       if (days <= 7) return `${days} 天后到期`;
@@ -1017,7 +959,7 @@ function dashboard() {
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     },
     get syncLabel() {
-      const main = this.tab === 'recent' ? this.recent : this.overview;
+      const main = this.overview;
       const t1 = main ? this.formatSyncTime(main.fetchedAt) : '—';
       const t2 = this.mrStatus ? this.formatSyncTime(this.mrStatus.fetchedAt) : '—';
       return '同步 ' + t1 + (t2 !== '—' ? ' · MR ' + t2 : '');
@@ -1025,10 +967,9 @@ function dashboard() {
     get footerSyncLabel() {
       const at = this.tab === 'workbench' ? this.wb?.fetchedAt
         : this.tab === 'loop' ? this.wb?.reviewLoop?.fetchedAt
-        : this.tab === 'recent' ? this.recent?.fetchedAt
         : this.overview?.fetchedAt;
       const t = this.formatSyncTime(at, '—');
-      if ((this.tab === 'board' || this.tab === 'recent') && this.mrStatus?.fetchedAt) {
+      if (this.tab === 'board' && this.mrStatus?.fetchedAt) {
         return t + ' · MR ' + this.formatSyncTime(this.mrStatus.fetchedAt, '—');
       }
       return t;

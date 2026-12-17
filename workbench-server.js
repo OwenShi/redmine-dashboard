@@ -40,6 +40,42 @@ function mrLookupTtl(query) {
   };
 }
 
+function readJsonBody(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        const err = new Error('请求体过大');
+        err.statusCode = 413;
+        req.destroy(err);
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) return resolve({});
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('JSON 请求体必须为对象');
+          err.statusCode = 400;
+          return reject(err);
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error('JSON 格式无效');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 function workbenchAccess(req, allowedHosts) {
   const host = (req.headers.host || '').toLowerCase();
   const origin = req.headers.origin;
@@ -200,8 +236,79 @@ function createWorkbenchApi(deps) {
     return { entries, errors, fetchedAt: new Date().toISOString() };
   }
 
+  async function lookupOne({ kind, id, project = '', sync = false, query = new URLSearchParams(), force = false }) {
+    if (kind === 'issue') {
+      const issue = await withCache('wb:issue:' + id, LIVE_TTL, force, async () => {
+        const result = await redmineGet('/issues/' + id, { include: 'relations' });
+        const item = result.issue;
+        const relations = (item.relations || []).map((relation) => ({
+          id: relation.issue_id === item.id ? relation.issue_to_id : relation.issue_id,
+          type: relation.relation_type,
+        }));
+        const flags = await getClosedStatusFlags([item]);
+        return { ...simplifyIssue(item), relations, is_closed: item.status?.is_closed ?? flags.get(item.status?.id) ?? null };
+      });
+      return { kind, issue };
+    }
+    if (project && !numericId(project) && (project.length > 220 || !PROJECT.test(project))) {
+      const err = new Error('请输入 GitLab 项目路径或完整 MR 链接');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!gitlabAvailable) {
+      const err = new Error('未配置 GitLab');
+      err.statusCode = 503;
+      throw err;
+    }
+    const endpoint = '/projects/' + encodeURIComponent(project) + '/merge_requests/' + id;
+    const ttlQuery = new URLSearchParams(query);
+    if (sync) ttlQuery.set('sync', '1');
+    const mr = await withCache('wb:mr:' + project + '!' + id, mrLookupTtl(ttlQuery), force,
+      async () => simplifyMr(await gitlabGet(endpoint)));
+    return { kind, mr };
+  }
+
+  async function handleBatch(req, res) {
+    const body = await readJsonBody(req).catch((err) => ({ __error: err }));
+    if (body.__error) return sendJson(res, body.__error.statusCode || 400, { error: body.__error.message });
+    const list = Array.isArray(body.refs) ? body.refs.slice(0, 60) : [];
+    const queue = list.slice();
+    const results = [];
+    const workers = Array.from({ length: Math.min(8, queue.length) }, async () => {
+      while (queue.length) {
+        const ref = queue.shift();
+        const kind = ref && ref.kind;
+        const id = ref && String(ref.id || '');
+        if (!numericId(id) || !['issue', 'mr'].includes(kind)) {
+          results.push({ index: ref && ref.index, ok: false, error: '请输入有效的工单或 MR 编号' });
+          continue;
+        }
+        const project = kind === 'mr' ? String(ref.project || '') : '';
+        if (kind === 'mr' && !numericId(project) && (project.length > 220 || !PROJECT.test(project))) {
+          results.push({ index: ref && ref.index, ok: false, error: '请输入 GitLab 项目路径或完整 MR 链接' });
+          continue;
+        }
+        try {
+          const result = await lookupOne({
+            kind, id, project,
+            sync: Boolean(ref.sync),
+            query: new URLSearchParams(ref.query || {}),
+            force: Boolean(ref.force),
+          });
+          results.push({ index: ref && ref.index, ok: true, ...result });
+        } catch (error) {
+          results.push({ index: ref && ref.index, ok: false, error: error.message });
+        }
+      }
+    });
+    await Promise.all(workers);
+    results.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    return sendJson(res, 200, { results });
+  }
+
   return async (req, res, url) => {
-    if (req.method !== 'GET') return sendJson(res, 405, { error: '工作台接口支持 GET' });
+    const isBatch = req.method === 'POST' && url.pathname === '/api/workbench/lookup-batch';
+    if (req.method !== 'GET' && !isBatch) return sendJson(res, 405, { error: '工作台接口支持 GET' });
     const access = workbenchAccess(req, allowedHosts);
     if (url.pathname === '/api/workbench/config') {
       if (!access) return sendJson(res, 200, { enabled: false });
@@ -212,6 +319,16 @@ function createWorkbenchApi(deps) {
       });
     }
     if (!access) return sendJson(res, 403, { error: '此地址未启用工作台' });
+    if (isBatch) {
+      try {
+        return await handleBatch(req, res);
+      } catch (error) {
+        if (error.statusCode === 404) return sendJson(res, 404, { error: '找不到该事项，或当前账号无权查看' });
+        if (error.statusCode === 401 || error.statusCode === 403) return sendJson(res, 403, { error: '当前账号无法读取该事项，请检查服务凭据与权限' });
+        if (error.statusCode === 429) return sendJson(res, 429, { error: '上游服务请求过多，请稍后再试' });
+        return sendJson(res, 502, { error: '无法读取上游数据，请重试' });
+      }
+    }
 
     const query = url.searchParams;
     const force = query.get('force') === '1';
@@ -241,28 +358,8 @@ function createWorkbenchApi(deps) {
           if (!numericId(id) || !['issue', 'mr'].includes(kind)) {
             return sendJson(res, 400, { error: '请输入有效的工单或 MR 编号' });
           }
-          if (kind === 'issue') {
-            const issue = await withCache('wb:issue:' + id, LIVE_TTL, force, async () => {
-              const result = await redmineGet('/issues/' + id, { include: 'relations' });
-              const item = result.issue;
-              const relations = (item.relations || []).map((relation) => ({
-                id: relation.issue_id === item.id ? relation.issue_to_id : relation.issue_id,
-                type: relation.relation_type,
-              }));
-              const flags = await getClosedStatusFlags([item]);
-              return { ...simplifyIssue(item), relations, is_closed: item.status?.is_closed ?? flags.get(item.status?.id) ?? null };
-            });
-            return sendJson(res, 200, { kind, issue });
-          }
-          const project = query.get('project') || '';
-          if (!numericId(project) && (project.length > 220 || !PROJECT.test(project))) {
-            return sendJson(res, 400, { error: '请输入 GitLab 项目路径或完整 MR 链接' });
-          }
-          if (!gitlabAvailable) return sendJson(res, 503, { error: '未配置 GitLab' });
-          const endpoint = '/projects/' + encodeURIComponent(project) + '/merge_requests/' + id;
-          const mr = await withCache('wb:mr:' + project + '!' + id, mrLookupTtl(query), force,
-            async () => simplifyMr(await gitlabGet(endpoint)));
-          return sendJson(res, 200, { kind, mr });
+          const result = await lookupOne({ kind, id, project: query.get('project') || '', sync: query.get('sync') === '1', query, force });
+          return sendJson(res, 200, result);
         }
         case '/api/workbench/discussions': {
           const project = query.get('project');

@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-server');
-const { createReviewLoopApi } = require('../review-loop-server');
+const { createReviewLoopApi, extractIssueIds } = require('../review-loop-server');
 const {
   parseLoopResult,
   buildRunnerCommand,
@@ -46,7 +46,7 @@ function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:778
 function createHarness(overrides = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-test-'));
   const stateFile = path.join(tmpDir, 'state.json');
-  const { gitlabPut: putOverride, ...stateOverrides } = overrides;
+  const { gitlabPut: putOverride, redmineGetIssueSummary: issueSummaryOverride, ...stateOverrides } = overrides;
   const mockState = {
     user: { id: 10, username: 'wenjun' },
     mr: {
@@ -102,6 +102,7 @@ function createHarness(overrides = {}) {
       if (endpoint.endsWith('/discussions')) return mockState.discussions;
       throw new Error('Unexpected GETPages: ' + endpoint);
     },
+    redmineGetIssueSummary: issueSummaryOverride || (async () => null),
     gitlabPut: async (endpoint, body) => {
       if (typeof putOverride === 'function') return putOverride(endpoint, body);
       throw new Error('Unexpected PUT: ' + endpoint);
@@ -1461,4 +1462,61 @@ test('工作台降噪：Draft 冲突/CI 降权、长期草稿识别与讨论 Mar
     { type: 'strongCode', text: 'previouslyCheckedRows' },
     { type: 'strong', text: ' 缺少默认值' },
   ]);
+});
+
+
+test('extractIssueIds 从 MR 标题与分支提取关联工单', () => {
+  assert.deepEqual(extractIssueIds('Fix #151726: bind generic etcd clients on resource and back', 'hotfix/task-151726-backup'), ['151726']);
+  assert.deepEqual(extractIssueIds('Refs #166057: support Proxmox progressive inventory search', 'hotfix/task-166057'), ['166057']);
+  assert.deepEqual(extractIssueIds('Draft: Fix #165322: add desktop resource columns', 'hotfix/task-165322'), ['165322']);
+  assert.deepEqual(extractIssueIds('hotfix/bug-165959 keep tree selectable', 'hotfix/bug-166850'), ['165959', '166850']);
+  assert.deepEqual(extractIssueIds('no reference here', 'feature/plain'), []);
+});
+
+test('自动收敛 state 补关联 issue 名称与状态（有缓存、不阻塞）', async () => {
+  const h = createHarness({ redmineGetIssueSummary: async (id) => ({ id, subject: '示例工单 ' + id, status: 'Testable', is_closed: false, tracker: 'Task', url: 'https://redmine.example/issues/' + id }) });
+  try {
+    h.mockState.mr.title = 'Fix #166057: sample mr';
+    h.mockState.mr.source_branch = 'hotfix/task-166057';
+    const watch = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: { 'x-review-loop-token': 'secret-token' },
+      body: { projectId: 23, iid: 40907, enabled: true, asyncEvaluate: true },
+    });
+    assert.equal(watch.statusCode, 200);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // 首次请求只排后台拉取、不阻塞响应
+    const first = await h.call({ urlPath: '/api/review-loop/state' });
+    assert.equal(first.statusCode, 200);
+    assert.deepEqual(first.body.items['23!40907'].issueIds, ['166057']);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = await h.call({ urlPath: '/api/review-loop/state' });
+    assert.deepEqual(second.body.items['23!40907'].issue, { id: '166057', subject: '示例工单 166057', status: 'Testable', is_closed: false, tracker: 'Task', url: 'https://redmine.example/issues/166057' });
+    // 命中缓存，不再调用上游
+    const again = await h.call({ urlPath: '/api/review-loop/state' });
+    assert.equal(again.body.items['23!40907'].issue.status, 'Testable');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('工作台标签与逾期口径：不再生成 overdue 标签，标签文案带 Draft 前缀', () => {
+  const nowMs = Date.parse('2026-12-15T12:00:00Z');
+  const entry = workbenchEntry(
+    { id: 170001, subject: '逾期工单', status: 'Testable', priority: 'Normal', due_date: '2026-11-01', updated_on: '2026-12-15T10:00:00Z' },
+    [],
+    {},
+    { mine: true, followed: false, inQueue: true, nowMs }
+  );
+  assert.equal(entry.tags.some((t) => t.key === 'overdue'), false);
+  assert.equal(entry.tags.some((t) => t.key === 'dueSoon'), false);
+  const draftEntry = workbenchEntry(
+    null,
+    [{ iid: 41001, project_id: 7, project_path: 'likema/dbackup2', title: 'Draft: fix', state: 'opened', draft: true, has_conflicts: true, pipeline: { status: 'failed' }, updated_at: '2026-12-15T10:00:00Z', web_url: 'https://gitlab.example/7/-/merge_requests/41001', roles: ['author'] }],
+    {},
+    { mine: false, followed: false, inQueue: true, nowMs }
+  );
+  assert.ok(draftEntry.tags.some((t) => t.label === 'Draft CI 失败'));
+  assert.ok(draftEntry.tags.some((t) => t.label === 'Draft 冲突'));
 });

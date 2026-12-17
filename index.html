@@ -19,8 +19,7 @@
 </head>
 <body x-data="dashboard()" x-effect="updateDashboardProjection()"
       @keydown.window="globalKeys($event)"
-      @click.window="if (openMenu && !$event.target.closest('.dd')) closeMenu()"
-      @resize.window="syncAllTrackFades()">
+      @click.window="if (openMenu && !$event.target.closest('.dd')) closeMenu()">
 
 <main class="local-file-help">
   <h1>请通过本地服务打开看板</h1>
@@ -65,20 +64,23 @@
       </div>
     </div>
 
-    <div class="tabs" role="tablist">
-      <button class="tab" x-show="hasWorkbench" :class="tab==='workbench' ? 'active' : ''" role="tab" :aria-selected="tab==='workbench'" @click="switchTab('workbench')">
-        <svg class="ic"><use href="#i-workbench"/></svg>工作台
+    <div class="tabs" role="tablist" aria-label="主导航" @keydown="onTabKeydown($event)">
+      <button class="tab" id="tab-workbench" x-show="hasWorkbench" :class="tab==='workbench' ? 'active' : ''" role="tab"
+              aria-controls="panel-workbench" :aria-selected="tab==='workbench'" :tabindex="tab==='workbench' ? 0 : -1"
+              @click="switchTab('workbench')">
+        <svg class="ic" aria-hidden="true"><use href="#i-workbench"/></svg>工作台
       </button>
-      <button class="tab" x-show="hasWorkbench" :class="tab==='loop' ? 'active' : ''" role="tab" :aria-selected="tab==='loop'" @click="switchTab('loop')">
-        <svg class="ic"><use href="#i-clockrun"/></svg>自动收敛
+      <button class="tab" id="tab-loop" x-show="hasWorkbench" :class="tab==='loop' ? 'active' : ''" role="tab"
+              aria-controls="panel-loop" :aria-selected="tab==='loop'" :tabindex="tab==='loop' ? 0 : -1"
+              @click="switchTab('loop')">
+        <svg class="ic" aria-hidden="true"><use href="#i-clockrun"/></svg>自动收敛
         <span class="tab-count num" x-show="reviewLoopManagedCount" x-text="reviewLoopManagedCount"></span>
-        <span class="tab-warn num" x-show="reviewLoopNeedsAttentionCount" :title="reviewLoopNeedsAttentionCount + ' 项待确认'" x-text="reviewLoopNeedsAttentionCount"></span>
+        <span class="tab-warn num" x-show="reviewLoopNeedsAttentionCount" :title="reviewLoopNeedsAttentionCount + ' 项需处理（含 Draft 跳过）'" x-text="reviewLoopNeedsAttentionCount"></span>
       </button>
-      <button class="tab" :class="tab==='board' ? 'active' : ''" role="tab" :aria-selected="tab==='board'" @click="switchTab('board')">
-        <svg class="ic"><use href="#i-grid"/></svg>看板
-      </button>
-      <button class="tab" :class="tab==='recent' ? 'active' : ''" role="tab" :aria-selected="tab==='recent'" @click="switchTab('recent')">
-        <svg class="ic"><use href="#i-history"/></svg>近期动态
+      <button class="tab" id="tab-board" :class="tab==='board' ? 'active' : ''" role="tab"
+              aria-controls="panel-board" :aria-selected="tab==='board'" :tabindex="tab==='board' ? 0 : -1"
+              @click="switchTab('board')">
+        <svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg>看板
       </button>
     </div>
 
@@ -126,25 +128,6 @@
         </div>
       </div>
 
-      <!-- 近期动态：时间窗口 Dropdown -->
-      <div class="dd" x-show="tab==='recent'">
-        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-rdays')"
-                @click="toggleMenu('hdr-rdays')">
-          <span class="dd-label">时间</span>
-          <span class="dd-val" x-text="recentDaysLabel(recentDays)"></span>
-          <svg class="dd-caret"><use href="#i-chevron"/></svg>
-        </button>
-        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-rdays')" x-cloak>
-          <template x-for="opt in ['3','7','14','30']" :key="opt">
-            <button class="dd-item" type="button" role="option" :aria-selected="recentDays===opt"
-                    @click="pickMenu(() => onDaysChange(opt))">
-              <svg class="dd-check ic"><use href="#i-check"/></svg>
-              <span class="dd-item-text" x-text="'近 ' + opt + ' 天'"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
       <button class="icon-btn" type="button" title="重新同步" aria-label="重新同步" @click="refreshAll(true)" :disabled="syncing">
         <svg class="ic" :class="syncing && 'spin'"><use href="#i-refresh"/></svg>
       </button>
@@ -158,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.12</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.13</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -172,7 +155,7 @@
 
   <!-- ══════════ 研发工作台 ══════════ -->
   <template x-if="tab === 'workbench'">
-    <main class="wb">
+    <main class="wb" id="panel-workbench" role="tabpanel" aria-labelledby="tab-workbench">
       <div class="wb-toolbar">
         <div class="wb-seg" x-show="wb.section === 'queue'" role="group" aria-label="交付队列">
           <template x-for="group in wbQueueGroups" :key="group.key">
@@ -358,21 +341,23 @@
           <div class="wb-queue-pane">
             <template x-for="group in wbQueueGroups.filter(group => group.key === wb.queue)" :key="group.key">
               <section class="wb-queue" :aria-label="group.label">
-                <div class="wb-tag-filter" x-show="wbFilterTags.length" role="group" aria-label="按标签筛选">
-                  <button class="wb-tag" type="button" :aria-pressed="!wb.tag" @click="filterWorkbenchTag('')">全部</button>
+                <div class="wb-tag-filter" x-show="wbFilterTags.length" role="group" aria-label="按标签筛选（可多选）">
+                  <button class="wb-tag-filter-btn" type="button" :aria-pressed="!wb.tags.length" @click="filterWorkbenchTag('')">全部</button>
                   <template x-for="tag in wbFilterTags" :key="tag.key">
-                    <button class="wb-tag" type="button" :data-tone="tag.tone" :aria-pressed="wb.tag === tag.key" @click="filterWorkbenchTag(tag.key)">
-                      <span x-text="tag.label"></span><span class="num" x-text="tag.count"></span>
+                    <button class="wb-tag-filter-btn" type="button" :data-tone="tag.tone" :aria-pressed="wb.tags.includes(tag.key)" @click="filterWorkbenchTag(tag.key)">
+                      <span class="wb-tone-dot" :data-tone="tag.tone" aria-hidden="true"></span>
+                      <span x-text="tag.label"></span><span class="num wb-tag-filter-count" x-text="tag.count"></span>
                     </button>
                   </template>
                 </div>
-                <div class="wb-list">
+                <div class="wb-list" role="listbox" :aria-label="group.label">
                   <p class="wb-muted wb-queue-empty" x-show="!group.activeEntries.length && !group.staleEntries.length && !wb.loading"
-                     x-text="wb.tag ? '该标签下没有事项' : wb.search.trim() ? '当前搜索没有匹配事项' : group.empty"></p>
+                     x-text="wb.tags.length ? '所选标签下没有事项' : wb.search.trim() ? '当前搜索没有匹配事项' : group.empty"></p>
                   <template x-for="entry in group.activeEntries" :key="entry.key">
                     <button type="button" class="wb-row" :data-severity="wbRowSeverity(entry)"
+                            role="option" :aria-selected="wbActiveEntry?.key === entry.key"
                             :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
-                            :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
+                            @click="selectWorkbench(entry)">
                       <span class="wb-row-top">
                         <span class="wb-row-title" x-text="entry.title" :title="entry.title"></span>
                         <span class="wb-row-time" x-show="entry.updated" x-text="formatDate(entry.updated)"></span>
@@ -385,9 +370,11 @@
                                 x-text="wbRoleLabels[entry.roles.find(role => role !== 'author')]"
                                 :title="entry.roles.map(role => wbRoleLabels[role]).join('、')"></span>
                           <template x-if="workbenchRowTag(entry)">
-                            <span class="wb-tag" :data-tone="workbenchRowTag(entry).tone"
-                                  :title="entry.tags.map(tag => tag.label).join('、')"
-                                  x-text="workbenchRowTag(entry).label"></span>
+                            <span class="wb-row-tag"
+                                  :title="entry.tags.map(tag => tag.label).join('、')">
+                              <span class="wb-tone-dot" :data-tone="workbenchRowTag(entry).tone" aria-hidden="true"></span>
+                              <span x-text="workbenchRowTag(entry).label"></span>
+                            </span>
                           </template>
                         </span>
                       </span>
@@ -403,8 +390,9 @@
                     <div x-show="wb.staleExpanded" x-cloak>
                       <template x-for="entry in group.staleEntries" :key="entry.key">
                         <button type="button" class="wb-row is-stale"
+                                role="option" :aria-selected="wbActiveEntry?.key === entry.key"
                                 :class="{ 'wb-selected': wbActiveEntry?.key === entry.key }"
-                                :aria-pressed="wbActiveEntry?.key === entry.key" @click="selectWorkbench(entry)">
+                                @click="selectWorkbench(entry)">
                           <span class="wb-row-top">
                             <span class="wb-row-title" x-text="entry.title" :title="entry.title"></span>
                             <span class="wb-row-time" x-show="entry.updated" x-text="formatDate(entry.updated)"></span>
@@ -414,7 +402,10 @@
                               <span x-text="[entry.project, entry.version].filter(Boolean).join(' · ')"></span></span>
                             <span class="wb-row-tags">
                               <template x-if="workbenchRowTag(entry)">
-                                <span class="wb-tag" :data-tone="workbenchRowTag(entry).tone" x-text="workbenchRowTag(entry).label"></span>
+                                <span class="wb-row-tag">
+                                  <span class="wb-tone-dot" :data-tone="workbenchRowTag(entry).tone" aria-hidden="true"></span>
+                                  <span x-text="workbenchRowTag(entry).label"></span>
+                                </span>
                               </template>
                             </span>
                           </span>
@@ -789,7 +780,7 @@
 
   <!-- ══════════ 自动收敛工作区 ══════════ -->
   <template x-if="tab === 'loop'">
-    <main class="lp">
+    <main class="lp" id="panel-loop" role="tabpanel" aria-labelledby="tab-loop">
       <header class="lp-head">
         <div class="lp-head-main">
           <div class="lp-title-row">
@@ -843,9 +834,9 @@
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'active' }" @click="wb.reviewLoop.filter = 'active'">进行中 <span class="num" x-text="reviewLoopCounts.active"></span></button>
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'done' }" @click="wb.reviewLoop.filter = 'done'">已收敛 <span class="num" x-text="reviewLoopCounts.done"></span></button>
           </div>
-          <div class="lp-list" role="list">
+          <div class="lp-list" role="listbox" aria-label="托管的 MR">
             <template x-for="item in reviewLoopPageList" :key="item.key">
-              <button class="lp-row" type="button" role="listitem"
+              <button class="lp-row" type="button" role="option"
                       :class="{ selected: reviewLoopSelectedKey === item.key }"
                       :aria-selected="reviewLoopSelectedKey === item.key"
                       @click="wb.reviewLoop.selectedKey = item.key">
@@ -854,6 +845,11 @@
                   <span class="lp-row-state" :data-tone="reviewLoopHero(item).tone" x-text="reviewLoopHero(item).title"></span>
                 </span>
                 <span class="lp-row-title" x-text="item.title || item.sourceBranch || item.key"></span>
+                <span class="lp-row-issue" x-show="item.issue">
+                  <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
+                  <span x-text="reviewLoopIssueLabel(item)"></span>
+                  <span class="lp-row-issue-subject" x-text="item.issue?.subject || ''"></span>
+                </span>
                 <span class="lp-row-meta">
                   <span class="lp-state-dot" :data-tone="reviewLoopHero(item).tone" aria-hidden="true"></span>
                   <span class="mono" x-text="item.sourceBranch || ''"></span>
@@ -921,6 +917,11 @@
                     <h3 x-text="reviewLoopSelectedItem.title || reviewLoopSelectedItem.sourceBranch || reviewLoopSelectedItem.key"></h3>
                   </div>
                   <p class="lp-detail-meta">
+                    <a class="lp-issue-link" x-show="reviewLoopSelectedItem.issue" :href="workbenchIssueUrl(reviewLoopSelectedItem.issue?.id)" target="_blank" rel="noreferrer">
+                      <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)" aria-hidden="true"></span>
+                      <span x-text="reviewLoopIssueLabel(reviewLoopSelectedItem)"></span>
+                      <span class="lp-issue-subject" x-text="reviewLoopSelectedItem.issue?.subject || ''"></span>
+                    </a>
                     <span class="mono" x-text="reviewLoopSelectedItem.sourceBranch || ''"></span>
                     <span class="mono" x-show="reviewLoopSelectedItem.targetBranch" x-text="'→ ' + (reviewLoopSelectedItem.targetBranch || '')"></span>
                     <span x-show="reviewLoopSelectedItem.lastCheckedAt" x-text="'检查于 ' + formatDateTime(reviewLoopSelectedItem.lastCheckedAt)"></span>
@@ -1132,8 +1133,8 @@
     </div>
   </template>
 
-  <!-- ══ 工具栏（仅看板与近期动态）══ -->
-  <template x-if="tab === 'board' ? Boolean(overview) : (tab === 'recent' ? Boolean(recent) : false)">
+  <!-- ══ 工具栏（仅看板）══ -->
+  <template x-if="tab === 'board' && Boolean(overview)">
     <div class="toolbar">
       <div class="search-box">
         <svg class="ic"><use href="#i-search"/></svg>
@@ -1208,91 +1209,19 @@
         <span x-show="board.linked" x-cloak>· <b x-text="board.linked"></b> 项挂 MR</span>
       </div>
 
-      <!-- 近期动态：项目 Dropdown -->
-      <div class="dd" x-show="tab === 'recent'">
-        <button class="dd-trigger" :class="{ 'has-active': Boolean(recentProject) }" type="button" aria-haspopup="listbox"
-                :aria-expanded="isMenuOpen('rec-project')" @click="toggleMenu('rec-project')">
-          <span class="dd-label">项目</span>
-          <span class="dd-val" x-text="recentProjectLabel"></span>
-          <svg class="dd-caret"><use href="#i-chevron"/></svg>
-        </button>
-        <div class="dd-menu" role="listbox" x-show="isMenuOpen('rec-project')" x-cloak>
-          <button class="dd-item" type="button" role="option" :aria-selected="!recentProject"
-                  @click="pickMenu(() => { recentProject = ''; })">
-            <svg class="dd-check ic"><use href="#i-check"/></svg>
-            <span class="dd-item-text">所有项目</span>
-          </button>
-          <template x-for="project in recentProjects" :key="project.key">
-            <button class="dd-item" type="button" role="option" :aria-selected="recentProject===project.key"
-                    @click="pickMenu(() => { recentProject = project.key; })">
-              <svg class="dd-check ic"><use href="#i-check"/></svg>
-              <span class="dd-item-text" x-text="project.name"></span>
-              <span class="dd-item-count" x-text="project.count"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- 近期动态：状态 Dropdown -->
-      <div class="dd" x-show="tab === 'recent'">
-        <button class="dd-trigger" :class="{ 'has-active': Boolean(recentStatus) }" type="button" aria-haspopup="listbox"
-                :aria-expanded="isMenuOpen('rec-status')" @click="toggleMenu('rec-status')">
-          <span class="dd-label">状态</span>
-          <span class="dd-val" x-text="recentStatus || '全部状态'"></span>
-          <svg class="dd-caret"><use href="#i-chevron"/></svg>
-        </button>
-        <div class="dd-menu" role="listbox" x-show="isMenuOpen('rec-status')" x-cloak>
-          <button class="dd-item" type="button" role="option" :aria-selected="!recentStatus"
-                  @click="pickMenu(() => { recentStatus = ''; })">
-            <svg class="dd-check ic"><use href="#i-check"/></svg>
-            <span class="dd-item-text">全部状态</span>
-          </button>
-          <template x-for="st in recentStatuses" :key="st">
-            <button class="dd-item" type="button" role="option" :aria-selected="recentStatus===st"
-                    @click="pickMenu(() => { recentStatus = st; })">
-              <svg class="dd-check ic"><use href="#i-check"/></svg>
-              <span class="dd-item-text" x-text="st"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- 近期动态：类型 Chips -->
-      <div class="filter-group" x-show="tab === 'recent'">
-        <span class="filter-label">类型</span>
-        <div class="filter-chips">
-          <template x-for="tr in recentTrackers" :key="tr">
-            <button class="filter-chip" type="button" :class="recentTracker===tr ? 'active' : ''"
-                    :aria-pressed="recentTracker===tr" @click="recentTracker = recentTracker===tr ? '*' : tr" x-text="tr"></button>
-          </template>
-          <button class="filter-chip" type="button" :class="recentTracker==='*' ? 'active' : ''"
-                  :aria-pressed="recentTracker==='*'" @click="recentTracker='*'">全部</button>
-        </div>
-      </div>
-
-      <div class="toolbar-meta" x-show="tab === 'recent'" aria-live="polite">
-        <b class="num" x-text="recentFiltered.length"></b> / <span x-text="recent?.total ?? 0"></span> 项可见
-      </div>
-
       <div class="wb-filter-selection"
-           x-show="tab === 'board' ? (search || filterProject || filterTracker !== '*' || filterStatus || filterAttention) : hasRecentFilters">
+           x-show="search || filterProject || filterTracker !== '*' || filterStatus || filterAttention">
         <button class="filter-chip" type="button" x-show="search" @click="clearSearch()"
                 x-text="'搜索：' + search + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'board' && filterProject" @click="filterProject = ''"
+        <button class="filter-chip" type="button" x-show="filterProject" @click="filterProject = ''"
                 x-text="'项目：' + (board.projects.find(p => p.key === filterProject)?.name || '') + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'board' && filterTracker !== '*'" @click="filterTracker = '*'"
+        <button class="filter-chip" type="button" x-show="filterTracker !== '*'" @click="filterTracker = '*'"
                 x-text="'类型：' + filterTracker + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'board' && filterStatus" @click="toggleBoardFilter('filterStatus', filterStatus)"
+        <button class="filter-chip" type="button" x-show="filterStatus" @click="toggleBoardFilter('filterStatus', filterStatus)"
                 x-text="'状态：' + filterStatus + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'board' && filterAttention" @click="toggleBoardFilter('filterAttention', filterAttention)"
+        <button class="filter-chip" type="button" x-show="filterAttention" @click="toggleBoardFilter('filterAttention', filterAttention)"
                 x-text="(attentionShortcuts.find(s => s.key === filterAttention)?.label || '') + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentProject" @click="recentProject = ''"
-                x-text="'项目：' + (recentProjects.find(p => p.key === recentProject)?.name || '') + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentStatus" @click="recentStatus = ''"
-                x-text="'状态：' + recentStatus + ' ×'"></button>
-        <button class="filter-chip" type="button" x-show="tab === 'recent' && recentTracker !== '*'" @click="recentTracker = '*'"
-                x-text="'类型：' + recentTracker + ' ×'"></button>
-        <button class="filter-chip danger" type="button" @click="tab === 'board' ? clearBoardFilters() : clearRecentFilters()">重置全部</button>
+        <button class="filter-chip danger" type="button" @click="clearBoardFilters()">重置全部</button>
       </div>
     </div>
   </template>
@@ -1306,13 +1235,13 @@
           <strong>数据加载失败</strong>
           <p x-text="error"></p>
         </div>
-        <button class="retry-btn" type="button" @click="tab==='board' ? loadOverview(true) : loadRecent(true)">重试</button>
+        <button class="retry-btn" type="button" @click="loadOverview(true)">重试</button>
       </div>
     </template>
 
     <!-- ══════════ 看板视图 ══════════ -->
     <template x-if="tab==='board'">
-      <div>
+      <div id="panel-board" role="tabpanel" aria-labelledby="tab-board">
         <!-- 骨架屏 -->
         <template x-if="loading && !overview">
           <div class="version-block" style="border:0">
@@ -1329,10 +1258,10 @@
           </div>
         </template>
 
-        <!-- 版本区块 -->
+        <!-- 版本区块：按状态分组的单列表格 -->
         <template x-if="overview">
           <template x-for="group in board.groups" :key="group.key">
-            <div class="version-block">
+            <section class="version-block">
               <h2>
                 <button class="version-head" :class="isVersionCollapsed(group) ? 'collapsed' : ''" type="button"
                         :aria-expanded="!isVersionCollapsed(group)" @click="toggleCollapse(group)">
@@ -1344,91 +1273,87 @@
               </h2>
               <div class="version-body" x-show="!isVersionCollapsed(group)" x-collapse>
                 <template x-if="!isVersionCollapsed(group)">
-                  <div class="status-cols-wrap">
-                    <div class="status-cols" x-init="$nextTick(() => syncTrackFade($el))"
-                         x-effect="board.groups; collapsedColumns; filteredCollapsed; $nextTick(() => syncTrackFade($el))"
-                         @scroll.passive="syncTrackFade($el)">
-                      <template x-for="(issues, statusName) in group.statuses" :key="statusName">
-                        <div class="status-col" :class="['st-' + statusName.replace(/\s+/g,'-'), isColumnCollapsed(group, statusName) ? 'is-collapsed' : '']">
-                          <button class="status-col-head" type="button"
-                                  :title="statusName + '（' + issues.length + ' 项）'"
-                                  :aria-expanded="!isColumnCollapsed(group, statusName)"
-                                  @click="toggleColumn(group, statusName)">
-                            <span class="badge"><span class="badge-dot" aria-hidden="true"></span><span class="num" x-text="issues.length"></span></span>
-                            <span class="col-name" x-text="statusName"></span>
-                            <span class="column-chevron" aria-hidden="true">⌄</span>
-                          </button>
-                          <div class="status-col-body" x-show="!isColumnCollapsed(group, statusName)" x-collapse>
-                            <template x-if="!isColumnCollapsed(group, statusName)">
-                              <div>
-                                <template x-for="issue in issues" :key="issue.id">
-                                  <article class="issue-card" :class="['st-' + issue.status.replace(/\s+/g,'-'), issueUrgencyCardClass(issue)]">
-                                    <div class="issue-top">
-                                      <span class="tracker-tag" :class="trackerClass(issue.tracker)">
-                                        <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
-                                        <span x-text="issue.tracker"></span>
-                                      </span>
-                                      <span :class="isHighPriority(issue.priority) ? ('prio prio-' + issue.priority) : 'prio-muted'"
-                                            x-text="issue.priority"></span>
-                                      <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer"
-                                         title="打开 Redmine ↗" x-text="'#' + issue.id"></a>
-                                      <button class="card-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
-                                              aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
-                                        <svg class="ic ic-s"><use href="#i-workbench"/></svg>
-                                      </button>
-                                    </div>
-                                    <div class="issue-subject">
-                                      <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
-                                    </div>
-                                    <span class="project-label issue-project"
-                                          x-show="issue.project && (group.name === '（无版本）' || !group.project)"
-                                          :title="issue.project" x-text="issue.project"></span>
-                                    <div class="issue-meta">
-                                      <template x-if="issue.due_date">
-                                        <span class="due" :class="dueClass(issue)" :title="'截止日 ' + issue.due_date">
-                                          <svg class="ic"><use href="#i-cal"/></svg>
-                                          <span class="num" x-text="formatDueDate(issue)"></span>
-                                        </span>
-                                      </template>
-                                      <span>更新 <span x-text="formatDate(issue.updated_on)"></span></span>
-                                      <span class="done-num num" :class="issue.done_ratio >= 100 && 'is-done'"
-                                            x-text="issue.done_ratio >= 100 ? '✓ 100%' : issue.done_ratio + '%'"></span>
-                                    </div>
-                                    <div class="progress" x-show="issue.done_ratio > 0 && issue.done_ratio < 100">
-                                      <i :style="`width:${issue.done_ratio}%`"></i>
-                                    </div>
-                                    <div class="mr-row" x-show="mrsFor(issue).length" x-cloak>
-                                      <template x-for="mr in visibleMrs(issue)" :key="mr.project_id + '!' + mr.iid">
-                                        <div class="mr-chip" :class="mrChipClass(mr)">
-                                          <button class="mr-main" type="button" @click.stop="openUrl(mr.web_url)" :title="mrTitle(mr)">
-                                            <span class="mr-dot" aria-hidden="true"></span>
-                                            <span class="num" x-text="'!' + mr.iid"></span>
-                                            <span class="mr-state" x-text="mrLabel(mr)"></span>
-                                            <svg class="ic ic-s ic-chat" x-show="mr.has_unresolved_discussions" title="有未解决讨论"><use href="#i-chat"/></svg>
-                                            <svg class="ic ic-s ic-warn" x-show="mr.has_conflicts" title="存在冲突"><use href="#i-warn"/></svg>
-                                          </button>
-                                          <button class="ci-btn" type="button" x-show="mr.state==='opened'"
-                                                  :class="ciClass(mr)" :title="ciTitle(mr)"
-                                                  @click.stop="onCiClick(mr)" x-html="ciContent(mr)"></button>
-                                        </div>
-                                      </template>
-                                      <button class="mr-chip mr-more" type="button" x-show="mrsFor(issue).length > 4"
-                                              @click.stop="toggleMrExpand(issue)"
-                                              :title="mrExpanded[issue.id] ? '收起' : '展开其余 ' + hiddenMrCount(issue) + ' 个 MR'"
-                                              x-text="mrExpanded[issue.id] ? '收起' : '+' + hiddenMrCount(issue)"></button>
-                                    </div>
-                                  </article>
-                                </template>
-                              </div>
-                            </template>
+                  <div class="board-groups">
+                    <template x-for="(issues, statusName) in group.statuses" :key="statusName">
+                      <div class="board-group" :class="'st-' + statusName.replace(/\s+/g,'-')">
+                        <button class="board-group-head" type="button"
+                                :aria-expanded="!isColumnCollapsed(group, statusName)"
+                                :title="statusName + '（' + issues.length + ' 项）'"
+                                @click="toggleColumn(group, statusName)">
+                          <span class="board-dot" aria-hidden="true"></span>
+                          <span class="board-group-name" x-text="statusName"></span>
+                          <span class="board-group-count num" x-text="issues.length"></span>
+                          <span class="board-group-chev" aria-hidden="true">⌄</span>
+                        </button>
+                        <div class="board-rows" x-show="!isColumnCollapsed(group, statusName)">
+                          <div class="board-row board-row-head" aria-hidden="true">
+                            <span>类型</span><span>主题</span><span>优先级</span><span>截止</span><span>进度</span><span>更新</span><span>MR</span>
                           </div>
+                          <template x-for="issue in issues" :key="issue.id">
+                            <article class="board-row issue-card" :class="[issueUrgencyCardClass(issue)]">
+                              <span class="board-cell board-tracker">
+                                <span class="tracker-tag" :class="trackerClass(issue.tracker)">
+                                  <svg class="ic" aria-hidden="true"><use :href="trackerIcon(issue.tracker)"/></svg>
+                                  <span x-text="issue.tracker"></span>
+                                </span>
+                              </span>
+                              <span class="board-cell board-subject">
+                                <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
+                                <a class="issue-id num" :href="issue.url" target="_blank" rel="noreferrer"
+                                   title="打开 Redmine ↗" x-text="'#' + issue.id" @click.stop></a>
+                                <button class="card-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
+                                        aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
+                                  <svg class="ic ic-s"><use href="#i-workbench"/></svg>
+                                </button>
+                              </span>
+                              <span class="board-cell board-prio">
+                                <span :class="isHighPriority(issue.priority) ? ('prio prio-' + issue.priority) : 'prio-muted'"
+                                      x-text="issue.priority"></span>
+                              </span>
+                              <span class="board-cell board-due">
+                                <template x-if="issue.due_date">
+                                  <span class="due" :class="dueClass(issue)" :title="'截止日 ' + issue.due_date">
+                                    <svg class="ic" aria-hidden="true"><use href="#i-cal"/></svg>
+                                    <span class="num" x-text="formatDueDate(issue)"></span>
+                                  </span>
+                                </template>
+                              </span>
+                              <span class="board-cell board-progress">
+                                <span class="progress" x-show="issue.done_ratio > 0 && issue.done_ratio < 100"><i :style="`width:${issue.done_ratio}%`"></i></span>
+                                <span class="done-num num" :class="issue.done_ratio >= 100 && 'is-done'"
+                                      x-text="issue.done_ratio >= 100 ? '✓ 100%' : issue.done_ratio + '%'"></span>
+                              </span>
+                              <span class="board-cell board-updated num" x-text="formatDate(issue.updated_on)"></span>
+                              <span class="board-cell board-mrs">
+                                <template x-for="mr in visibleMrs(issue)" :key="mr.project_id + '!' + mr.iid">
+                                  <span class="mr-chip" :class="mrChipClass(mr)">
+                                    <button class="mr-main" type="button" @click.stop="openUrl(mr.web_url)" :title="mrTitle(mr)">
+                                      <span class="mr-dot" aria-hidden="true"></span>
+                                      <span class="num" x-text="'!' + mr.iid"></span>
+                                      <span class="mr-state" x-text="mrLabel(mr)"></span>
+                                      <svg class="ic ic-s ic-chat" x-show="mr.has_unresolved_discussions" title="有未解决讨论"><use href="#i-chat"/></svg>
+                                      <svg class="ic ic-s ic-warn" x-show="mr.has_conflicts" title="存在冲突"><use href="#i-warn"/></svg>
+                                    </button>
+                                    <button class="ci-btn" type="button" x-show="mr.state==='opened'"
+                                            :class="ciClass(mr)" :title="ciTitle(mr)"
+                                            @click.stop="onCiClick(mr)" x-html="ciContent(mr)"></button>
+                                  </span>
+                                </template>
+                                <button class="mr-chip mr-more" type="button"
+                                        x-show="mrExpanded[issue.id] || mrsFor(issue).length > 4"
+                                        @click.stop="toggleMrExpand(issue)"
+                                        :title="mrExpanded[issue.id] ? '收起' : '展开其余 ' + hiddenMrCount(issue) + ' 个 MR'"
+                                        x-text="mrExpanded[issue.id] ? '收起' : '+' + hiddenMrCount(issue)"></button>
+                              </span>
+                            </article>
+                          </template>
                         </div>
-                      </template>
-                    </div>
+                      </div>
+                    </template>
                   </div>
                 </template>
               </div>
-            </div>
+            </section>
           </template>
         </template>
 
@@ -1453,75 +1378,9 @@
       </div>
     </template>
 
-    <!-- ══════════ 近期动态（CSS Grid 精密账本表）══════════ -->
-    <template x-if="tab==='recent'">
-      <div>
-        <template x-if="loading && !recent">
-          <div>
-            <div class="skeleton-card" style="height:56px"></div>
-            <div class="skeleton-card" style="height:56px"></div>
-            <div class="skeleton-card" style="height:56px"></div>
-          </div>
-        </template>
-        <template x-if="recent">
-          <div class="tl-block">
-            <div class="tl-head">
-              <h2>近 <span class="num" x-text="recent.days"></span> 天更新</h2>
-              <span class="count" aria-live="polite">
-                <span class="num" x-text="recentFiltered.length"></span><span x-show="hasRecentFilters"> / <span class="num" x-text="recent.total"></span></span> 项
-              </span>
-              <span class="sync-note" x-text="syncLabel"></span>
-            </div>
-            <template x-for="day in recentGroups" :key="day.key">
-              <section class="tl-day-group">
-                <h3 class="tl-day">
-                  <span x-text="day.label"></span>
-                  <span class="tl-day-count" x-text="day.issues.length + ' 项'"></span>
-                </h3>
-                <template x-for="issue in day.issues" :key="issue.id">
-                  <div class="tl-row">
-                    <span class="tl-date num" x-text="formatSyncTime(issue.updated_on, '—')"></span>
-                    <span class="tracker-tag" :class="trackerClass(issue.tracker)">
-                      <svg class="ic"><use :href="trackerIcon(issue.tracker)"/></svg>
-                      <span x-text="issue.tracker"></span>
-                    </span>
-                    <a class="tl-id num" :href="issue.url" target="_blank" rel="noreferrer"
-                       title="打开 Redmine ↗" x-text="'#' + issue.id"></a>
-                    <span class="project-label tl-project" x-show="issue.project" :title="issue.project" x-text="issue.project || ''"></span>
-                    <span class="tl-subject">
-                      <button type="button" class="tl-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
-                    </span>
-                    <span class="tl-mrs" x-show="mrsFor(issue).length" x-cloak>
-                      <template x-for="mr in recentMrs(issue)" :key="mr.project_id + '!' + mr.iid">
-                        <button class="mr-mini num" type="button" :class="mrMiniClass(mr)" :title="mrTitle(mr)"
-                                @click.stop="openUrl(mr.web_url)" x-text="'!' + mr.iid"></button>
-                      </template>
-                      <span class="mr-mini" x-show="mrsFor(issue).length > 3" :title="'还有 ' + (mrsFor(issue).length - 3) + ' 个 MR'" x-text="'+' + (mrsFor(issue).length - 3)"></span>
-                    </span>
-                    <span class="tl-status" :class="'st-' + issue.status.replace(/\s+/g,'-')" x-text="issue.status"></span>
-                    <button class="tl-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
-                            aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
-                      <svg class="ic ic-s"><use href="#i-workbench"/></svg>
-                    </button>
-                  </div>
-                </template>
-              </section>
-            </template>
-            <template x-if="recentFiltered.length===0">
-              <div class="state-msg">
-                <svg class="ic"><use href="#i-inbox"/></svg>
-                <span class="state-title" x-text="recent.total ? '没有匹配的任务' : '该时间段内没有更新'"></span>
-                <button class="filter-chip" type="button" x-show="recent.total && hasRecentFilters" @click="clearRecentFilters()">清除筛选</button>
-                <span class="state-detail" x-show="!recent.total">调整右上角的时间范围后再试</span>
-              </div>
-            </template>
-          </div>
-        </template>
-      </div>
-    </template>
   </div>
 
-  <!-- ══ 侧滑详情抽屉（看板 & 近期动态共用）══ -->
+  <!-- ══ 侧滑详情抽屉（看板共用）══ -->
   <div class="drawer-overlay" x-show="drawerEntry" x-cloak @click.self="closeDrawer()">
     <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="工单详情" x-show="drawerEntry">
       <template x-for="entry in (drawerEntry ? [drawerEntry] : [])" :key="entry.key">
@@ -1978,7 +1837,17 @@
     <p class="wb-muted wb-keys-note">输入框聚焦时不响应单键快捷键。</p>
   </section>
 </div>
-<output class="wb-toast" x-show="wb.notice" x-cloak x-text="wb.notice"></output>
+<output class="wb-toast" x-show="wb.notice || wb.autoNotice" x-cloak :data-auto="!wb.notice && wb.autoNotice ? '1' : ''" x-text="wb.notice || wb.autoNotice"></output>
+<div class="wb-overlay" x-show="wb.reviewLoop.confirm" x-cloak @click.self="cancelConfirm()">
+  <section class="wb-palette wb-confirm" role="alertdialog" aria-modal="true" aria-label="确认操作"
+           @keydown.escape.stop.prevent="cancelConfirm()">
+    <p x-text="wb.reviewLoop.confirm?.message || ''"></p>
+    <div class="wb-confirm-actions">
+      <button class="filter-chip" type="button" @click="cancelConfirm()">取消</button>
+      <button class="filter-chip danger" type="button" @click="confirmReviewLoopAction()">确认</button>
+    </div>
+  </section>
+</div>
 
 </body>
 </html>

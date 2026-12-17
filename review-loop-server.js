@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
 const { isCodeAiDiscussion, workbenchAccess } = require('./workbench-server');
@@ -177,6 +178,24 @@ function analyzeDiscussions(discussions, currentUserId, aiUser) {
   };
 }
 
+const ISSUE_ID_RE = /(?:^|[^a-z0-9])(?:refs?|fix(?:es|ed)?|close[sd]?|resolves?|bug|task|feature)[-_ ]?#?(\d{3,})/gi;
+
+function extractIssueIds(text, branch) {
+  const ids = [];
+  const push = (value) => {
+    const id = String(value || '').replace(/^#/, '');
+    if (/^[1-9]\d{2,14}$/.test(id) && !ids.includes(id)) ids.push(id);
+  };
+  ISSUE_ID_RE.lastIndex = 0;
+  let m;
+  const source = String(text || '');
+  while ((m = ISSUE_ID_RE.exec(source))) push(m[1]);
+  for (const tok of String(branch || '').split(/[^0-9]+/)) {
+    if (tok.length >= 3 && tok.length <= 15) push(tok);
+  }
+  return ids.slice(0, 2);
+}
+
 function createReviewLoopApi(deps = {}) {
   const {
     gitlabAvailable = false,
@@ -184,6 +203,7 @@ function createReviewLoopApi(deps = {}) {
     gitlabGetPages,
     gitlabPut,
     sendJson,
+    redmineGetIssueSummary,
     allowedHosts: injectedAllowedHosts,
     stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
     token = (process.env.REVIEW_LOOP_TOKEN || '').trim(),
@@ -198,6 +218,43 @@ function createReviewLoopApi(deps = {}) {
     ? injectedAllowedHosts
     : new Set((process.env.WORKBENCH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
   const defaultRunner = normalizeRunner(configuredDefaultRunner, 'agy');
+  const issueCache = new Map();
+  const issueInFlight = new Map();
+  const ISSUE_CACHE_TTL = 60_000;
+
+  function fetchIssueSummary(id) {
+    if (typeof redmineGetIssueSummary !== 'function') return;
+    const hit = issueCache.get(id);
+    if (hit && Date.now() - hit.at < ISSUE_CACHE_TTL) return;
+    if (issueInFlight.has(id)) return;
+    const request = Promise.resolve()
+      .then(() => redmineGetIssueSummary(id))
+      .then((summary) => { issueCache.set(id, { at: Date.now(), value: summary || null }); return summary || null; })
+      .catch(() => { issueCache.set(id, { at: Date.now(), value: null }); return null; })
+      .finally(() => issueInFlight.delete(id));
+    issueInFlight.set(id, request);
+    if (issueCache.size > 500) issueCache.delete(issueCache.keys().next().value);
+  }
+
+  function issueCleanupForEntry(item) {
+    const ids = issueIdsFromEntry(item);
+    if (!ids.length) return null;
+    for (const id of ids) {
+      const hit = issueCache.get(id);
+      if (hit && Date.now() - hit.at < ISSUE_CACHE_TTL) {
+        if (hit.value) return { ...hit.value };
+        continue;
+      }
+      fetchIssueSummary(id);
+    }
+    return null;
+  }
+
+  function warmIssueCache() {
+    for (const item of Object.values(state.items)) {
+      for (const id of issueIdsFromEntry(item)) fetchIssueSummary(id);
+    }
+  }
 
   let state = loadState();
   let pollTimer = null;
@@ -317,10 +374,19 @@ function createReviewLoopApi(deps = {}) {
     return { ...item };
   }
 
+  function issueIdsFromEntry(item) {
+    if (!item) return [];
+    if (Array.isArray(item.issueIds) && item.issueIds.length) return item.issueIds;
+    return extractIssueIds(item.title, item.sourceBranch);
+  }
+
   function buildPublicState(access) {
     const items = {};
     for (const [key, item] of Object.entries(state.items)) {
-      items[key] = sanitizeItem(item);
+      const cleanup = issueCleanupForEntry(item);
+      const copy = sanitizeItem(item);
+      if (cleanup) copy.issue = cleanup;
+      items[key] = copy;
     }
     return {
       tokenConfigured: Boolean(token),
@@ -402,6 +468,7 @@ function createReviewLoopApi(deps = {}) {
     entry.webUrl = mr.web_url || entry.webUrl;
     entry.sourceBranch = mr.source_branch || entry.sourceBranch;
     entry.targetBranch = mr.target_branch || entry.targetBranch;
+    entry.issueIds = extractIssueIds(mr.title || entry.title, mr.source_branch || entry.sourceBranch);
     const headSha = mr.diff_refs?.head_sha || mr.sha || '';
     entry.headSha = headSha;
     entry.draft = isDraftMr(mr);
@@ -737,6 +804,7 @@ function createReviewLoopApi(deps = {}) {
 
   async function pollEnabledItems() {
     if (polling || !gitlabAvailable) return;
+    warmIssueCache();
     const candidates = Object.values(state.items).filter((item) => item.enabled || item.status === 'running');
     if (!candidates.length) return;
     polling = true;
@@ -777,7 +845,29 @@ function createReviewLoopApi(deps = {}) {
 
     const pathname = url.pathname;
     if (req.method === 'GET' && pathname === '/api/review-loop/state') {
-      return sendJson(res, 200, buildPublicState(access));
+      warmIssueCache();
+      const stateData = buildPublicState(access);
+      if (typeof res.writeHead === 'function') {
+        const payload = JSON.stringify(stateData);
+        const etag = '"' + crypto.createHash('sha1').update(payload).digest('hex').slice(0, 20) + '"';
+        const headers = { ETag: etag, 'Cache-Control': 'no-cache' };
+        if (String(req.headers['if-none-match'] || '') === etag) {
+          res.writeHead(304, headers);
+          res.end();
+          return;
+        }
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+        if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && payload.length > 1024) {
+          headers['Content-Encoding'] = 'gzip';
+          res.writeHead(200, headers);
+          res.end(zlib.gzipSync(Buffer.from(payload)));
+          return;
+        }
+        res.writeHead(200, headers);
+        res.end(payload);
+        return;
+      }
+      return sendJson(res, 200, stateData);
     }
 
     if (pathname.startsWith('/api/review-loop/runner/')) {
@@ -850,6 +940,7 @@ function createReviewLoopApi(deps = {}) {
       if (typeof body.webUrl === 'string' && body.webUrl.trim()) entry.webUrl = body.webUrl.trim();
       if (typeof body.sourceBranch === 'string' && body.sourceBranch.trim()) entry.sourceBranch = body.sourceBranch.trim();
       if (typeof body.targetBranch === 'string' && body.targetBranch.trim()) entry.targetBranch = body.targetBranch.trim();
+      entry.issueIds = extractIssueIds(entry.title, entry.sourceBranch);
       if (body.runner !== undefined) entry.runner = normalizeRunner(body.runner, entry.runner || defaultRunner);
       if (typeof body.model === 'string') entry.model = body.model.trim();
       if (body.maxRounds !== undefined) entry.maxRounds = normalizeMaxRounds(body.maxRounds, entry.maxRounds);
@@ -1394,6 +1485,7 @@ function createReviewLoopApi(deps = {}) {
 
 module.exports = {
   createReviewLoopApi,
+  extractIssueIds,
   analyzeDiscussions,
   summarizeJobs,
   isDraftMr,

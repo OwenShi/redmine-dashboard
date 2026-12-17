@@ -374,11 +374,18 @@ const pending = new Map();
 const MAX_CACHE_ENTRIES = 700;
 
 /** TTL 可以根据已缓存的值计算。手动强刷绕过缓存，失败不写缓存。 */
-async function withCache(key, ttl, force, producer) {
+async function withCache(key, ttl, force, producer, { swr = false } = {}) {
   const hit = cache.get(key);
   if (!force && hit) {
     const maxAge = typeof ttl === 'function' ? ttl(hit.value) : ttl;
     if (Date.now() - hit.at < maxAge) return hit.value;
+    if (swr && !pending.has(key)) {
+      // stale-while-revalidate：先返回旧值，后台刷新
+      Promise.resolve()
+        .then(() => withCache(key, ttl, true, producer))
+        .catch((err) => console.error('[缓存刷新失败] ' + key + ': ' + err.message));
+      return hit.value;
+    }
   }
   const active = pending.get(key);
   if (active && (!force || active.force)) return active.promise;
@@ -607,8 +614,10 @@ async function handleOverview(res, query) {
   const statusScope = query.status || 'open';
   const sort = query.sort === 'priority' ? 'priority' : 'recent';
   const daysKey = resolveOverviewDays(statusScope, query.days);
+  const key = `overview:${statusScope}:${sort}:${daysKey}`;
+  const staleHit = cache.get(key);
   const result = await withCache(
-    `overview:${statusScope}:${sort}:${daysKey}`,
+    key,
     OVERVIEW_CACHE_TTL,
     query.force === '1',
     async () => {
@@ -628,9 +637,35 @@ async function handleOverview(res, query) {
       result.totalCount = data.total_count;
       result.fetchedAt = new Date().toISOString();
       return result;
-    }
+    },
+    { swr: true }
   );
-  sendJson(res, 200, result);
+  const stale = staleHit && staleHit.value === result && Date.now() - staleHit.at >= OVERVIEW_CACHE_TTL;
+  sendJson(res, 200, stale ? { ...result, stale: true } : result);
+}
+
+/** 单条工单摘要（供自动收敛页补关联 issue 名称与状态，带 60s 缓存） */
+async function redmineGetIssueSummary(id) {
+  const key = String(id || '').trim();
+  if (!/^[1-9]\d{2,14}$/.test(key)) return null;
+  return withCache(`issue-summary:${key}`, OVERVIEW_CACHE_TTL, false, async () => {
+    const data = await redmineGet('/issues/' + key);
+    const issue = data && data.issue;
+    if (!issue) return null;
+    let isClosed = issue.status?.is_closed;
+    if (isClosed == null) {
+      const flags = await getClosedStatusFlags([issue]);
+      isClosed = flags.get(issue.status?.id) ?? null;
+    }
+    return {
+      id: String(issue.id),
+      subject: issue.subject || '',
+      status: issue.status ? issue.status.name : '',
+      is_closed: isClosed,
+      tracker: issue.tracker ? issue.tracker.name : '',
+      url: `${REDMINE_URL}/issues/${issue.id}`,
+    };
+  });
 }
 
 /** GET /api/recent?days=7&force=1 — 近 N 天我更新的 issue（扁平列表，按时间倒序） */
@@ -657,7 +692,7 @@ async function handleRecent(res, query) {
         is_closed: issue.status?.is_closed ?? flags.get(issue.status?.id) ?? null,
       })),
     };
-  });
+  }, { swr: true });
   sendJson(res, 200, result);
 }
 
@@ -813,11 +848,21 @@ const reviewLoop = createReviewLoopApi({
   gitlabGetPages,
   gitlabGetText,
   gitlabPut,
+  redmineGetIssueSummary,
   sendJson: (res, status, data) => sendJson(res, status, data),
 });
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://localhost:${PORT}`);
+  let url;
+  try {
+    const rawUrl = String(req.url || '/');
+    // 以 // 开头的路径会被当作协议相对 URL 导致解析失败，按普通路径处理
+    url = new URL(rawUrl.startsWith('//') ? '/' + rawUrl.replace(/^\/+/, '') : rawUrl, `http://localhost:${PORT}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
   const query = Object.fromEntries(url.searchParams);
 
   try {

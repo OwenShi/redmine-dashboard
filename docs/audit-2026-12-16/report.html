@@ -110,6 +110,7 @@
   <a class="sub" href="#p0copy">6.6 P0 文案层收尾与 177 部署</a>
   <a class="sub" href="#p0design">6.7 P0 组件合并与字号收口</a>
   <a class="sub" href="#p0collapse">6.8 看板折叠列横排胶囊</a>
+  <a class="sub" href="#batch123">6.9 三批优化落地（b1216.13）</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -613,6 +614,36 @@
   <figcaption>线上 177 · b1216.12 看板：Testable(2) / Resolved(4) 折叠列由竖排窄轨改为横排胶囊，带计数、状态点与展开箭头。</figcaption>
 </figure>
 <p class="note">落地文件：<code>board.css</code>（折叠列桌面样式重写 + 移动端覆盖补 3 条重置）、<code>index.html</code>（构建号 <code>b1216.12</code>）。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1058</code> → scp 两个文件 → 经计划任务 <code>redmine-board</code> 重启（新进程 pid 57028）。</p>
+
+<h2 id="batch123">6.9 三批优化落地（2026-12-17 中午，b1216.13）</h2>
+<p>三批一次性完成并部署：</p>
+<ul>
+<li><strong>第 1 批</strong>：去掉「近期动态」页签（保留 <code>/api/recent</code> 与 <code>wb.recent</code> 供工作台使用，侧滑抽屉保留）；工作台标签筛选改为多选（<code>wb.tags</code> 数组，命中任一即可），筛选条改中性按钮 + 状态圆点，<code>待转正式→Draft 待转正式</code>、<code>待讨论→未解决讨论</code>、<code>待改动→评审要求修改</code>、<code>草稿冲突→Draft 冲突</code> 等文案统一，移除「已逾期」标签与看板「已逾期」统计 chip（工作台与看板都不再展示逾期）；自动收敛左侧列表与详情补关联 issue 名称和状态（服务端从 MR 标题/分支提取 issueIds，带 60s 缓存补 <code>issue</code> 字段，后台预热不阻塞），顶部计数文案改为「项需处理（含 Draft 跳过）」；修复轮询失败后不再排定时器导致自动刷新永久停更。</li>
+<li><strong>第 2 批</strong>：<code>refreshWorkbench</code> 首屏不再 await <code>/api/overview</code>（后台补入，先渲染队列，首行约 250ms–3s 可见）；新增 <code>POST /api/workbench/lookup-batch</code>（并发 8，替代逐个 lookup）；<code>/api/overview</code> 冷缓存加 stale-while-revalidate；<code>/api/review-loop/state</code> 支持 ETag/If-None-Match 返回 304 与 gzip（39KB → 8.9KB，命中 304 字节数为 0）；「移除托管」「重置轮次」加二次确认弹窗；自动补查提交改用独立 <code>wb.autoNotice</code> 通道不再覆盖用户 toast。</li>
+<li><strong>第 3 批</strong>：页签、队列、项目、版本、标签、搜索、选中项写入 query string（<code>history.replaceState</code> + <code>popstate</code> 还原）；页签补 <code>aria-controls</code>、<code>tabpanel</code>、roving tabindex 与左右方向键；工作台队列与自动收敛列表改用 listbox/option 语义；看板由「版本 × 状态」51 列横向滚动改为版本内按状态分组的单列表格（可折叠分组，列：类型/主题/优先级/截止/进度/更新/MR），并修复 <code>//</code> 畸形路径导致 <code>new URL</code> 抛异常拖垮服务的隐患。</li>
+</ul>
+<table>
+<thead><tr><th>检查项</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>单测</td><td>25/25 通过（新增 extractIssueIds、state 补 issue、标签与逾期口径 3 个用例）</td></tr>
+<tr><td>线上 177（b1216.13）</td><td>页签 3 个；工作台多选标签命中 5 行且 URL <code>?tags=aiLoop%2Cdiscussion</code>；自动收敛 6 条均带 <code>#issue · 状态</code>；看板 50 个分组 146 行 0 横向溢出；1600 / 1440 均无溢出；0 pageerror</td></tr>
+<tr><td>接口</td><td>state 返回 ETag；带 If-None-Match 返回 304（0 字节）；gzip 后 8957 字节；lookup-batch 正常（含单条失败隔离）</td></tr>
+<tr><td>回归</td><td>刷新后标签/选中项恢复；方向键切换页签并更新 URL；<code>//</code> 请求返回 200 不再崩服务</td></tr>
+</tbody>
+</table>
+<figure>
+  <img src="assets/p0e-workbench.png" alt="线上 b1216.13 工作台">
+  <figcaption>线上 177 · b1216.13 工作台：三页签、多选中性筛选条、状态圆点、无「已逾期」。</figcaption>
+</figure>
+<figure>
+  <img src="assets/p0e-loop.png" alt="线上 b1216.13 自动收敛">
+  <figcaption>线上 177 · b1216.13 自动收敛：左侧每条列出关联 issue 编号、状态与主题。</figcaption>
+</figure>
+<figure>
+  <img src="assets/p0e-board.png" alt="线上 b1216.13 看板">
+  <figcaption>线上 177 · b1216.13 看板：版本内按状态分组的单列表格，取代 51 列横向滚动。</figcaption>
+</figure>
+<p class="note">部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1202</code> → scp 10 个文件 → 计划任务 <code>redmine-board</code> 重启（新 PID 57968）。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

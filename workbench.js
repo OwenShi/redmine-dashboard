@@ -1226,6 +1226,37 @@ function workbench() {
       return item.status === 'paused_agent'
         && /本地工作(?:区|树)HEAD\s+[0-9a-f]+\s*与远端MR head\s+[0-9a-f]+\s*不一致/i.test(String(item.lastReason || ''));
     },
+    reviewLoopRowStatus(item) {
+      if (!item) return { tone: 'neutral', label: '未托管' };
+      const reason = String(item.lastReason || '').trim();
+      const hero = this.reviewLoopHero(item);
+      switch (item.status) {
+        case 'converged': return { tone: 'good', label: '已收敛' };
+        case 'closed': return { tone: 'neutral', label: 'MR 已关闭' };
+        case 'disabled': return { tone: 'neutral', label: '托管已暂停' };
+        case 'running': return { tone: 'waiting', label: `第 ${item.activeRun?.round || item.round + 1 || 1} 轮执行中` };
+        case 'queued': return { tone: 'waiting', label: '已排队，等待执行' };
+        case 'watching': return { tone: 'waiting', label: '托管中' };
+        case 'waiting_pipeline': return { tone: 'waiting', label: '等待流水线' };
+        case 'waiting_ci': return { tone: 'waiting', label: 'CI / AI 审查中' };
+        case 'waiting_review': return { tone: 'waiting', label: /已处理过/.test(reason) ? '等待新提交' : '等待下轮复核' };
+        case 'paused_draft': return { tone: 'attention', label: 'Draft，待移除' };
+        case 'paused_conflict': return { tone: 'attention', label: /rebase/i.test(reason) ? '需 rebase' : '合并冲突，待处理' };
+        case 'paused_human': return { tone: 'danger', label: '有人类评论，待人工处理' };
+        case 'paused_no_worktree': return { tone: 'attention', label: '缺 worktree，待准备' };
+        case 'paused_stale_worktree': return { tone: 'attention', label: '本地分支落后，待同步' };
+        case 'paused_dirty_worktree': return { tone: 'attention', label: 'worktree 有未提交改动' };
+        case 'paused_max_rounds': return { tone: 'attention', label: '已达轮数上限' };
+        case 'paused_rebutted': return { tone: 'attention', label: 'AI 已反驳，待确认' };
+        case 'paused_confirm_resolve': return { tone: 'attention', label: '讨论待确认关闭' };
+        case 'paused_cancelled': return { tone: 'neutral', label: '已手动中止' };
+        case 'paused_agent': return { tone: 'danger', label: '执行异常暂停' };
+        case 'paused_timeout': return { tone: 'danger', label: '执行超时' };
+        case 'ci_failed': return { tone: 'danger', label: 'CI 未通过' };
+        case 'ai_review_failed': return { tone: 'attention', label: 'AI 审查异常' };
+        default: return { tone: hero.tone, label: hero.label || '托管状态' };
+      }
+    },
     reviewLoopHero(item) {
       if (!item) return { tone: 'neutral', label: '未托管', title: '尚未开启自动收敛', detail: '' };
       const reason = String(item.lastReason || '').trim();

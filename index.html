@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.15</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.16</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -897,27 +897,30 @@
           <div class="lp-list" role="listbox" aria-label="托管的 MR">
             <template x-for="item in reviewLoopPageList" :key="item.key">
               <button class="lp-row" type="button" role="option"
-                      :class="{ selected: reviewLoopSelectedKey === item.key }"
+                      :class="{ selected: reviewLoopSelectedKey === item.key, 'is-done': reviewLoopBucket(item) === 'done' }"
                       :aria-selected="reviewLoopSelectedKey === item.key"
+                      :title="item.issue && item.title ? item.title : null"
                       @click="wb.reviewLoop.selectedKey = item.key">
                 <span class="lp-row-head">
+                  <span class="lp-status-pill" :data-tone="reviewLoopRowStatus(item).tone">
+                    <span class="lp-state-dot" :data-tone="reviewLoopRowStatus(item).tone" aria-hidden="true"></span>
+                    <span x-text="reviewLoopRowStatus(item).label"></span>
+                  </span>
                   <span class="lp-row-id mono" x-text="'!' + item.iid"></span>
-                  <span class="lp-hero-pill" :data-tone="reviewLoopHero(item).tone">
-                    <span class="lp-state-dot" :data-tone="reviewLoopHero(item).tone" aria-hidden="true"></span>
-                    <span x-text="reviewLoopHero(item).title"></span>
-                  </span>
                 </span>
-                <span class="lp-row-title" x-text="item.title || item.sourceBranch || item.key"></span>
-                <span class="lp-row-issue" x-show="item.issue">
-                  <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(item)"></span>
-                  <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(item)">
-                    <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
-                    <span x-text="reviewLoopIssueStatus(item)"></span>
-                  </span>
-                  <span class="lp-row-issue-subject" x-text="item.issue?.subject || ''"></span>
-                </span>
+                <span class="lp-row-title" x-text="item.issue?.subject || item.title || item.sourceBranch || item.key"></span>
+                <span class="lp-row-sub" x-show="item.issue && item.title" x-text="item.title"></span>
                 <span class="lp-row-meta">
-                  <span class="wb-branch-chip" x-show="item.sourceBranch">
+                  <template x-if="item.issue">
+                    <span class="lp-issue-pair">
+                      <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(item)"></span>
+                      <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(item)">
+                        <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
+                        <span x-text="reviewLoopIssueStatus(item)"></span>
+                      </span>
+                    </span>
+                  </template>
+                  <span class="wb-branch-chip" x-show="item.sourceBranch" :title="item.sourceBranch || ''">
                     <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
                     <span class="mono" x-text="item.sourceBranch || ''"></span>
                   </span>

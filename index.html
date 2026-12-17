@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.13</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.14</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -657,6 +657,14 @@
                                 <option :value="m.id" x-text="m.label"></option>
                               </template>
                             </select>
+                            <select class="wb-loop-select wb-loop-model-select" aria-label="最大轮数"
+                                    :value="reviewLoopMaxRoundsChoice(mr)"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
+                                    @change="onReviewLoopMaxRoundsChange(mr, $event.target.value)">
+                              <template x-for="n in reviewLoopMaxRoundsOptions(mr)" :key="n">
+                                <option :value="n" x-text="n + ' 轮'"></option>
+                              </template>
+                            </select>
                           </div>
                         </div>
                         <p class="wb-muted" x-show="wb.discussionErrors[workbenchMrKey(mr)]" x-text="wb.discussionErrors[workbenchMrKey(mr)]"></p>
@@ -992,6 +1000,16 @@
                     <option value="">默认模型</option>
                     <template x-for="m in reviewLoopModelOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="m.id">
                       <option :value="m.id" x-text="m.label"></option>
+                    </template>
+                  </select>
+                </label>
+                <label>最大轮数
+                  <select class="lp-select"
+                          :value="reviewLoopMaxRoundsChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
+                          @change="onReviewLoopMaxRoundsChange(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
+                    <template x-for="n in reviewLoopMaxRoundsOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="n">
+                      <option :value="n" x-text="n + ' 轮'"></option>
                     </template>
                   </select>
                 </label>
@@ -1618,6 +1636,14 @@
                               <option value="">默认模型</option>
                               <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
                                 <option :value="m.id" x-text="m.label"></option>
+                              </template>
+                            </select>
+                            <select class="wb-loop-select wb-loop-model-select" aria-label="最大轮数"
+                                    :value="reviewLoopMaxRoundsChoice(mr)"
+                                    :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
+                                    @change="onReviewLoopMaxRoundsChange(mr, $event.target.value)">
+                              <template x-for="n in reviewLoopMaxRoundsOptions(mr)" :key="n">
+                                <option :value="n" x-text="n + ' 轮'"></option>
                               </template>
                             </select>
                           </div>

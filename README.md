@@ -176,9 +176,10 @@ nssm start redmine-board
 3. **浏览器看板**：点击工作台顶部「自动收敛」按钮打开 Runner 控制台，填入同一 `REVIEW_LOOP_TOKEN` 后，即可查看本机 Runner 的 PID / 运行时长 / 已检出分支、在看板内直接「暂停接单 / 恢复 / 中止当前任务 / 重启 Runner」，并在任意开放 MR 上开启托管及随时切换 `agy` / `claude`。
    - 若托管 MR 的源分支尚未在本机检出为 worktree，Runner 会将托管项置为「缺少 worktree」而不是笼统的执行失败，并写入任务日志；在看板点击「准备 worktree」后，Runner 会在下次心跳自动创建本地或远端已有分支的 worktree（不会自动 fetch、不会动脏工作区），成功后会重新检查并自动入队，也可以手工建好后等待心跳自动唤醒。
    - 若远端分支被 rebase/更新导致本地 worktree HEAD 与 MR head 不一致，Runner 预检会直接置为「本地 worktree 与远端不一致」；在看板点击「同步 worktree 并继续」后，Runner 仅在 worktree 干净时 fetch 源分支并 reset 到远端最新提交，然后自动重新入队。
-   - 状态与主操作统一：预检类暂停（缺 worktree / worktree 落后 / worktree 脏）不会被定时巡检冲掉，并分别映射为「准备 worktree」「同步 worktree 并继续」「清理后重试」；Draft、人类评论、CI/AI 审查失败给对应 MR 链接；轮数上限给「重置轮次并继续」；超时/手动中止/通用暂停给「重新执行」。Draft 在服务端硬拦截（即使 `web-ai-review` 已有产物也不派单）；Runner 脏检查会忽略未跟踪的 `.DS_Store` / `Thumbs.db` / `.workbuddy/` 杂项，其余改动会在暂停原因中列明。
+   - 状态与主操作统一：预检类暂停（缺 worktree / worktree 落后 / worktree 脏）不会被定时巡检冲掉，并分别映射为「准备 worktree」「同步 worktree 并继续」「清理后重试」；Draft、人类评论、CI/AI 审查失败给对应 MR 链接；轮数上限给「重置轮次并继续」；超时/手动中止/通用暂停给「重新执行」；`waiting_review` 且「当前提交已处理过」时停用「立即检查」重跑或推送新提交，而不是无动作等待。Draft 在服务端硬拦截（即使 `web-ai-review` 已有产物也不派单）；Runner 脏检查会忽略未跟踪的 `.DS_Store` / `Thumbs.db` / `.workbuddy/` 杂项，其余改动会在暂停原因中列明。
    - 收敛与关闭讨论：check-html / build-html / web-ai-review 均成功且未解决讨论清零时立即判为收敛，不等待 check-e2e 等其他 job（但任一必过 job 失败或整条流水线 failed 时会停在 `ci_failed`，不会误判收敛）；MR 存在合并冲突或需要 rebase 时进入 `paused_conflict`，不派单也不判收敛，解决后下次巡检自动恢复；`code-ai` 讨论按 web-code-review 规范由下一轮 `web-ai-review` 复核后自动 resolve，若复审结束但讨论仍未关闭则进入「待确认关闭」，看板提供「确认已解决并关闭讨论」（仅处理已回复的 `code-ai` 讨论，存在人类评论时拒绝）。
    - 可观测性：控制台展示当前 AI 会话的执行器/模型、子进程 PID、工作目录、启动命令与每 5 秒刷新的实时输出；每次执行结束后保留最近 8 条会话记录，包含耗时、退出码、结果原因、commit、改动文件列表、diff stat 与日志尾部。
+   - 最大轮数与去重：每个新托管项默认最多自动收敛 5 轮（`REVIEW_LOOP_MAX_ROUNDS` 可改，范围 1–50），也可在自动收敛详情「模型配置」或工作台 MR 配置里按项调整（3/5/8/10/15/20 轮）。轮数只统计 AI 实际介入过的轮次（`pushed`/`rebutted`/`paused_*` 等）；`dirty_worktree`、`no_worktree`、`stale_worktree` 等预检暂停不计入轮次、不写已处理标记，修正后点「立即检查」或自动巡检会重新排队同一提交；只有 `pushed` 等结果才会用上次处理的旧 headSha 去重，避免同一提交被反复派单。
 
 ## 实现原理（进阶）
 

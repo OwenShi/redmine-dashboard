@@ -935,6 +935,6 @@ server.listen(PORT, HOST, () => {
   console.log(`  内网:   http://${HOST}:${PORT}`);
   console.log(`  Redmine: ${REDMINE_URL}`);
   console.log(`  GitLab:  ${GITLAB_URL || '未配置'} (token ${GITLAB_TOKEN ? '已配置' : '未配置，MR 状态不可用'})`);
-  console.log(`  Loop:    默认执行器 ${process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy'} (token ${process.env.REVIEW_LOOP_TOKEN ? '已配置' : '未配置，仅本机可写'})`);
+  console.log(`  Loop:    默认执行器 ${process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy'} · 最大 ${process.env.REVIEW_LOOP_MAX_ROUNDS || 5} 轮 (token ${process.env.REVIEW_LOOP_TOKEN ? '已配置' : '未配置，仅本机可写'})`);
   console.log(`  ────────────────────────────\n`);
 });

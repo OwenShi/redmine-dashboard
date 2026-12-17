@@ -86,23 +86,26 @@ function createHarness(overrides = {}) {
     ...stateOverrides,
   };
 
+  const gitlabGet = async (endpoint) => {
+    if (endpoint === '/user') return mockState.user;
+    if (endpoint.endsWith('/merge_requests/40907')) return mockState.mr;
+    if (endpoint.includes('/pipelines')) return mockState.pipelines;
+    throw new Error('Unexpected GET: ' + endpoint);
+  };
+  const gitlabGetPages = async (endpoint) => {
+    if (endpoint.endsWith('/jobs')) return mockState.jobs;
+    if (endpoint.endsWith('/discussions')) return mockState.discussions;
+    throw new Error('Unexpected GETPages: ' + endpoint);
+  };
   const api = createReviewLoopApi({
     gitlabAvailable: true,
     stateFile,
     token: overrides.token !== undefined ? overrides.token : 'secret-token',
     allowedHosts: new Set(['172.16.3.177:7788']),
-    gitlabGet: async (endpoint) => {
-      if (endpoint === '/user') return mockState.user;
-      if (endpoint.endsWith('/merge_requests/40907')) return mockState.mr;
-      if (endpoint.includes('/pipelines')) return mockState.pipelines;
-      throw new Error('Unexpected GET: ' + endpoint);
-    },
-    gitlabGetPages: async (endpoint) => {
-      if (endpoint.endsWith('/jobs')) return mockState.jobs;
-      if (endpoint.endsWith('/discussions')) return mockState.discussions;
-      throw new Error('Unexpected GETPages: ' + endpoint);
-    },
+    gitlabGet,
+    gitlabGetPages,
     redmineGetIssueSummary: issueSummaryOverride || (async () => null),
+    defaultMaxRounds: overrides.defaultMaxRounds,
     gitlabPut: async (endpoint, body) => {
       if (typeof putOverride === 'function') return putOverride(endpoint, body);
       throw new Error('Unexpected PUT: ' + endpoint);
@@ -121,7 +124,7 @@ function createHarness(overrides = {}) {
     return res;
   }
 
-  return { api, mockState, call, cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }) };
+  return { api, mockState, stateFile, gitlabGet, gitlabGetPages, call, cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }) };
 }
 
 test('isCodeAiDiscussion 与 unresolvedDiscussions 区分 code-ai 与人类评论', () => {
@@ -536,6 +539,11 @@ test('Runner 原子认领、跨轮推送续跑、纯反驳暂停与轮数上限�
     assert.equal(claim1.statusCode, 200);
     assert.ok(claim1.body.job);
     const job1 = claim1.body.job;
+    // 认领时不能把 lastDispatchedSha 写成当前 SHA：否则预检暂停（dirty/no_worktree/stale）后会永久误判“已处理过”
+    {
+      const midState = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+      assert.equal(midState.body.items['23!40907'].lastDispatchedSha, '');
+    }
 
     const claim2 = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
     assert.equal(claim2.body.job, null);
@@ -576,6 +584,156 @@ test('Runner 原子认领、跨轮推送续跑、纯反驳暂停与轮数上限�
       headers: auth,
       body: { jobId: 'missing', phase: 'done', status: 'paused' },
     }).catch(() => {});
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('预检暂停后可重试：dirty_worktree / no_worktree 上报后立即检查仍会再次排队（不会被 lastDispatchedSha 卡死）', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    // 服务端首次评估会把同一 HEAD + 有 actionable AI 评论的 MR 排入队列
+    await h.api.pollEnabledItems();
+    let st = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(st.body.items['23!40907'].status, 'queued');
+    assert.equal(st.body.items['23!40907'].lastDispatchedSha, '');
+
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.ok(claim.body.job);
+    const paused = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: {
+        jobId: claim.body.job.jobId,
+        phase: 'done',
+        status: 'paused',
+        blocker: 'dirty_worktree',
+        reason: 'worktree 存在未提交改动',
+      },
+    });
+    assert.equal(paused.body.item.status, 'paused_dirty_worktree');
+    assert.equal(paused.body.item.lastDispatchedSha, '');
+
+    // 用户点「立即检查 / 重新执行」（run-now → forceDispatch）：同一 HEAD 应重新排队，而不是变成 waiting_review “已处理过”
+    const retry = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/run-now',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(retry.statusCode, 200);
+    assert.equal(retry.body.item.status, 'queued');
+    assert.equal(retry.body.item.round, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('旧状态恢复：round=0 且最近一次是预检暂停时，清除误写的 lastDispatchedSha 并重新排队', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    const api2 = createReviewLoopApi({
+      gitlabAvailable: true,
+      stateFile: h.stateFile,
+      token: 'secret-token',
+      allowedHosts: new Set(['172.16.3.177:7788']),
+      gitlabGet: h.gitlabGet,
+      gitlabGetPages: h.gitlabGetPages,
+      sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
+    });
+    // 模拟旧版本遗留的卡死状态：round=0 + lastDispatchedSha==headSha + 最近一次 dirty 预检暂停
+    const raw = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
+    const item = raw.items['23!40907'];
+    item.status = 'waiting_review';
+    item.lastDispatchedSha = item.headSha;
+    item.round = 0;
+    item.runs = [{ resultStatus: 'paused', blocker: 'dirty_worktree', startedAt: '2026-12-17T00:00:00.000Z' }];
+    fs.writeFileSync(h.stateFile, JSON.stringify(raw));
+    await api2.pollEnabledItems();
+    const res = {};
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    const after = res.body.items['23!40907'];
+    assert.equal(after.lastDispatchedSha, '');
+    assert.equal(after.status, 'queued');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('旧状态迁移：maxRounds=3 的旧托管项载入时升级为新的默认轮数', async () => {
+  const h = createHarness({ defaultMaxRounds: 5 });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    const raw = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
+    raw.items['23!40907'].maxRounds = 3;
+    fs.writeFileSync(h.stateFile, JSON.stringify(raw));
+    const api2 = createReviewLoopApi({
+      gitlabAvailable: true,
+      stateFile: h.stateFile,
+      token: 'secret-token',
+      allowedHosts: new Set(['172.16.3.177:7788']),
+      gitlabGet: h.gitlabGet,
+      gitlabGetPages: h.gitlabGetPages,
+      defaultMaxRounds: 5,
+      sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
+    });
+    const res = {};
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    assert.equal(res.body.items['23!40907'].maxRounds, 5);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('自动收敛默认轮数可通过 REVIEW_LOOP_MAX_ROUNDS 配置，且 watch 可单独指定 maxRounds', async () => {
+  const h = createHarness({ defaultMaxRounds: 5 });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    const st = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(st.body.defaultMaxRounds, 5);
+    const watched = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    assert.equal(watched.body.item.maxRounds, 5);
+    const watched2 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, maxRounds: 6 },
+    });
+    assert.equal(watched2.body.item.maxRounds, 6);
+    // 超过 10 回退默认
+    const watched3 = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, maxRounds: 99 },
+    });
+    assert.equal(watched3.body.item.maxRounds, 6);
   } finally {
     h.cleanup();
   }

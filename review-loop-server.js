@@ -63,9 +63,9 @@ function sanitizeModelList(list) {
   return out;
 }
 
-function normalizeMaxRounds(value, fallback = 3) {
+function normalizeMaxRounds(value, fallback = 5) {
   const num = Number(value);
-  if (!Number.isInteger(num) || num < 1 || num > 10) return fallback;
+  if (!Number.isInteger(num) || num < 1 || num > 50) return fallback;
   return num;
 }
 
@@ -208,6 +208,7 @@ function createReviewLoopApi(deps = {}) {
     stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
     token = (process.env.REVIEW_LOOP_TOKEN || '').trim(),
     defaultRunner: configuredDefaultRunner = process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy',
+    defaultMaxRounds: configuredDefaultMaxRounds = process.env.REVIEW_LOOP_MAX_ROUNDS || 5,
     aiUser = (process.env.REVIEW_LOOP_AI_USER || 'code-ai').trim() || 'code-ai',
     pollMs = Math.max(15_000, parseInt(process.env.REVIEW_LOOP_POLL_MS || '120000', 10) || 120_000),
     jobTimeoutMs = Math.max(60_000, parseInt(process.env.REVIEW_LOOP_JOB_TIMEOUT_MS || String(35 * 60_000), 10) || 35 * 60_000),
@@ -218,6 +219,7 @@ function createReviewLoopApi(deps = {}) {
     ? injectedAllowedHosts
     : new Set((process.env.WORKBENCH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
   const defaultRunner = normalizeRunner(configuredDefaultRunner, 'agy');
+  const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 5);
   const issueCache = new Map();
   const issueInFlight = new Map();
   const ISSUE_CACHE_TTL = 60_000;
@@ -274,8 +276,15 @@ function createReviewLoopApi(deps = {}) {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object') {
         const rawControl = parsed.runnerControl && typeof parsed.runnerControl === 'object' ? parsed.runnerControl : {};
+        const items = parsed.items && typeof parsed.items === 'object' ? parsed.items : {};
+        for (const item of Object.values(items)) {
+          if (!item || typeof item !== 'object') continue;
+          if (!(Number(item.maxRounds) > 0)) item.maxRounds = defaultMaxRounds;
+          // 旧版本默认值是 3，且此前没有按项调整入口：载入时把仍为 3 的旧项迁移到新的默认值
+          else if (Number(item.maxRounds) === 3 && defaultMaxRounds !== 3) item.maxRounds = defaultMaxRounds;
+        }
         return {
-          items: parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
+          items,
           runner: parsed.runner && typeof parsed.runner === 'object' ? parsed.runner : null,
           runnerControl: {
             paused: Boolean(rawControl.paused),
@@ -392,6 +401,7 @@ function createReviewLoopApi(deps = {}) {
       tokenConfigured: Boolean(token),
       writeAllowed: Boolean(token || access === 'local'),
       defaultRunner,
+      defaultMaxRounds,
       aiUser,
       runner: publicRunnerState(),
       items,
@@ -463,7 +473,12 @@ function createReviewLoopApi(deps = {}) {
     entry.lastError = '';
 
     const projectEnc = encodeURIComponent(entry.projectId);
-    const mr = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}`);
+    let mr;
+    try {
+      mr = await gitlabGet(`/projects/${projectEnc}/merge_requests/${entry.iid}`);
+    } catch (err) {
+      throw err;
+    }
     entry.title = mr.title || entry.title;
     entry.webUrl = mr.web_url || entry.webUrl;
     entry.sourceBranch = mr.source_branch || entry.sourceBranch;
@@ -766,6 +781,13 @@ function createReviewLoopApi(deps = {}) {
       return entry;
     }
 
+    const latestRun = Array.isArray(entry.runs) ? entry.runs[0] : null;
+    const latestWasPreflight = latestRun && latestRun.resultStatus === 'paused'
+      && ['dirty_worktree', 'no_worktree', 'stale_worktree', 'runner_error'].includes(latestRun.blocker);
+    if (!forceDispatch && entry.round === 0 && latestWasPreflight && entry.lastDispatchedSha && entry.lastDispatchedSha === headSha) {
+      // 旧版本在认领时误写 lastDispatchedSha，预检暂停后被当成“已处理过”永久卡住；这里自动恢复为可重试
+      entry.lastDispatchedSha = '';
+    }
     if (!forceDispatch && entry.lastDispatchedSha && entry.lastDispatchedSha === headSha) {
       if (!['paused_rebutted', 'paused_agent', 'paused_timeout', 'paused_cancelled', 'paused_no_worktree', 'paused_stale_worktree', 'paused_dirty_worktree'].includes(entry.status)) {
         entry.status = 'waiting_review';
@@ -913,7 +935,7 @@ function createReviewLoopApi(deps = {}) {
         runner: defaultRunner,
         model: '',
         round: 0,
-        maxRounds: 3,
+        maxRounds: defaultMaxRounds,
         status: 'watching',
         lastDispatchedSha: '',
         activeJobId: '',
@@ -1285,7 +1307,6 @@ function createReviewLoopApi(deps = {}) {
       target.status = 'running';
       target.activeJobId = job.jobId;
       target.pendingJob = null;
-      target.lastDispatchedSha = job.headSha;
       target.startedAt = stamp;
       target.logTail = '';
       target.lastError = '';
@@ -1343,6 +1364,8 @@ function createReviewLoopApi(deps = {}) {
       const resultStatus = String(body.status || 'paused');
       const reason = String(body.reason || '').trim();
       const blocker = String(body.blocker || '').trim();
+      const processedSha = entry.headSha || '';
+      const preflightBlocked = ['dirty_worktree', 'no_worktree', 'stale_worktree', 'runner_error'].includes(blocker);
       if (state.runnerControl.cancelJobId === jobId) {
         state.runnerControl.cancelJobId = '';
       }
@@ -1359,7 +1382,8 @@ function createReviewLoopApi(deps = {}) {
         if (typeof body.newHeadSha === 'string' && body.newHeadSha.trim()) {
           entry.headSha = body.newHeadSha.trim();
         }
-        // 故意保留 lastDispatchedSha 为本次处理的旧 headSha，这样新提交的 web-ai-review 完成后会自动进入下一轮。
+        // 去重标记只记录“AI 实际处理过的旧 headSha”，新提交的 web-ai-review 通过后自动进入下一轮。
+        entry.lastDispatchedSha = processedSha;
         entry.lastReason = reason || `第 ${entry.round}/${entry.maxRounds} 轮已推送并回复，等待下轮 CI 复核`;
       } else if (resultStatus === 'converged') {
         entry.status = 'converged';
@@ -1393,6 +1417,9 @@ function createReviewLoopApi(deps = {}) {
         entry.lastReason = reason || 'Runner 执行暂停，请查看日志确认';
       }
 
+      // 预检类暂停不算“已处理过”：不写 lastDispatchedSha，用户修正后可立即重试同一提交；
+      // 其余结果（pushed/converged/rebutted/paused_*）说明 AI 已介入过该提交，记录去重标记防止巡检反复派单。
+      if (!preflightBlocked) entry.lastDispatchedSha = processedSha;
       const runRecord = buildRunRecord(entry, body, stamp);
       const runHistory = Array.isArray(entry.runs) ? entry.runs : [];
       runHistory.unshift(runRecord);

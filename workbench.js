@@ -387,6 +387,7 @@ function workbench() {
         tokenConfigured: false,
         writeAllowed: false,
         defaultRunner: 'agy',
+        defaultMaxRounds: 5,
         aiUser: 'code-ai',
         runner: null,
         items: {},
@@ -406,6 +407,7 @@ function workbench() {
         },
         draftRunners: {},
         draftModels: {},
+        draftMaxRounds: {},
         etag: '',
         confirm: null,
       },
@@ -1103,6 +1105,7 @@ function workbench() {
       rl.tokenConfigured = Boolean(data.tokenConfigured);
       rl.writeAllowed = Boolean(data.writeAllowed);
       rl.defaultRunner = data.defaultRunner || 'agy';
+      rl.defaultMaxRounds = Number(data.defaultMaxRounds) || rl.defaultMaxRounds || 5;
       rl.aiUser = data.aiUser || 'code-ai';
       rl.runner = data.runner || null;
       rl.items = data.items || {};
@@ -1224,6 +1227,7 @@ function workbench() {
         case 'waiting_ci':
           return make('waiting', '等待中', 'CI / AI 审查运行中', '');
         case 'waiting_review':
+          if (/已处理过/.test(reason)) return make('neutral', '等待新提交', '当前提交已处理过', '推送新提交，或点「立即检查」重跑');
           return make('waiting', '等待中', '等待下一轮复核', '');
         case 'paused_draft':
           return make('attention', '需要处理', 'MR 还是 Draft', '移除 Draft 后自动继续');
@@ -1311,7 +1315,7 @@ function workbench() {
       if (ai) parts.push(ai);
       const d = item.diagnostics?.discussions;
       if (d) parts.push(`未解决讨论：AI ${d.aiCount ?? item.aiCount ?? 0} · 人类 ${d.humanCount ?? item.humanCount ?? 0}`);
-      parts.push(`${item.runner || 'agy'}${item.model ? ' · ' + item.model : ''} · 第 ${item.round || 0}/${item.maxRounds || 3} 轮`);
+      parts.push(`${item.runner || 'agy'}${item.model ? ' · ' + item.model : ''} · 第 ${item.round || 0}/${item.maxRounds || 5} 轮`);
       return parts.join('  ·  ');
     },
     reviewLoopTechSummary(item) {
@@ -1324,14 +1328,25 @@ function workbench() {
       const parts = [];
       if (active.pid) parts.push(`PID ${active.pid}`);
       else parts.push('进程启动中…');
-      parts.push(`第 ${active.round || item.round + 1 || 1}/${item.maxRounds || 3} 轮`);
+      parts.push(`第 ${active.round || item.round + 1 || 1}/${item.maxRounds || 5} 轮`);
       if (active.startedAt) parts.push(`开始 ${this.formatDateTime(active.startedAt)}`);
       if (active.cwd) parts.push(`目录 ${active.cwd}`);
       return parts.join(' · ');
     },
+    reviewLoopRunBlockerLabel(blocker) {
+      return ({
+        dirty_worktree: 'worktree 有未提交改动',
+        no_worktree: '缺少 worktree',
+        stale_worktree: 'worktree 落后远端',
+        timeout: '执行超时',
+        cancelled: '已手动中止',
+        runner_error: '执行器启动失败',
+      })[String(blocker || '')] || '';
+    },
     reviewLoopRunSummary(run) {
       if (!run) return '';
-      const parts = [this.reviewLoopRunStatusLabel(run.resultStatus)];
+      const blockerLabel = run.resultStatus === 'paused' ? this.reviewLoopRunBlockerLabel(run.blocker) : '';
+      const parts = [blockerLabel ? '已暂停 · ' + blockerLabel : this.reviewLoopRunStatusLabel(run.resultStatus)];
       if (run.finishedAt || run.startedAt) parts.push(this.formatDateTime(run.finishedAt || run.startedAt));
       const duration = this.reviewLoopRunDuration(run);
       if (duration) parts.push(`耗时 ${duration}`);
@@ -1460,6 +1475,44 @@ function workbench() {
         list.unshift({ id: selected, label: selected });
       }
       return list;
+    },
+    reviewLoopMaxRoundsChoice(mr) {
+      const key = this.reviewLoopMrKey(mr);
+      const existing = this.reviewLoopItem(mr);
+      if (existing) return Number(existing.maxRounds) || this.wb.reviewLoop.defaultMaxRounds || 5;
+      if (key && this.wb.reviewLoop.draftMaxRounds[key] !== undefined) return this.wb.reviewLoop.draftMaxRounds[key];
+      return this.wb.reviewLoop.defaultMaxRounds || 5;
+    },
+    reviewLoopMaxRoundsOptions(mr) {
+      const current = this.reviewLoopMaxRoundsChoice(mr);
+      const list = [3, 5, 8, 10, 15, 20];
+      if (current && !list.includes(current)) list.push(current);
+      return list.sort((a, b) => a - b);
+    },
+    onReviewLoopMaxRoundsChange(mr, raw) {
+      const value = Math.min(Math.max(parseInt(raw, 10) || 0, 1), 50);
+      if (!value) return;
+      const key = this.reviewLoopMrKey(mr);
+      const rl = this.wb.reviewLoop;
+      const existing = this.reviewLoopItem(mr);
+      if (!existing) {
+        rl.draftMaxRounds[key] = value;
+        return;
+      }
+      if (Number(existing.maxRounds) === value) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      return this.reviewLoopApi('/api/review-loop/watch', {
+        method: 'POST',
+        body: { projectId: mr.project_id, iid: mr.iid, maxRounds: value, skipEvaluate: true },
+      }).then((data) => {
+        this.applyReviewLoopState(data.state);
+        this.setWorkbenchNotice('已将最大轮数设为 ' + value);
+      }).catch((err) => {
+        this.handleReviewLoopWriteError(key, err);
+      }).finally(() => {
+        this.setReviewLoopBusy(key, false);
+      });
     },
     reviewLoopModelChoice(mr) {
       const key = this.reviewLoopMrKey(mr);
@@ -1600,6 +1653,7 @@ function workbench() {
             enabled: nextEnabled,
             runner,
             model,
+            maxRounds: this.reviewLoopMaxRoundsChoice(mr),
             asyncEvaluate: nextEnabled,
           },
         });
@@ -1748,6 +1802,7 @@ function workbench() {
               enabled: true,
               runner: this.reviewLoopRunnerChoice(mr),
               model: this.reviewLoopModelChoice(mr),
+              maxRounds: this.reviewLoopMaxRoundsChoice(mr),
               skipEvaluate: true,
             },
           });

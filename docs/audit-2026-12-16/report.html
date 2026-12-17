@@ -111,6 +111,7 @@
   <a class="sub" href="#p0design">6.7 P0 组件合并与字号收口</a>
   <a class="sub" href="#p0collapse">6.8 看板折叠列横排胶囊</a>
   <a class="sub" href="#batch123">6.9 三批优化落地（b1216.13）</a>
+  <a class="sub" href="#batch14">6.10 轮数上限与卡死状态修复</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -644,6 +645,14 @@
   <figcaption>线上 177 · b1216.13 看板：版本内按状态分组的单列表格，取代 51 列横向滚动。</figcaption>
 </figure>
 <p class="note">部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1202</code> → scp 10 个文件 → 计划任务 <code>redmine-board</code> 重启（新 PID 57968）。</p>
+
+<h2 id="batch14">6.10 自动收敛轮数上限与卡死状态修复（2026-12-17 中午，b1216.14）</h2>
+<p>针对两条反馈落地：</p>
+<ul>
+<li><strong>轮数上限</strong>：默认最大自动收敛轮数由 3 提高为 5（<code>REVIEW_LOOP_MAX_ROUNDS</code> 可配，范围 1–50），自动收敛详情「模型配置」与工作台 MR 配置新增「最大轮数」下拉（3/5/8/10/15/20 轮，含当前值），按项改 <code>maxRounds</code>；旧状态里仍为 3 的托管项载入时迁移为新默认值。</li>
+<li><strong>!41046 假“已处理过”</strong>：根因是 claim 认领任务时服务端就写入 <code>lastDispatchedSha = headSha</code>，但 Runner 预检 <code>dirty_worktree</code> 直接暂停、AI 未介入；恢复后巡检看到同 SHA 即判「当前提交已处理过」停在 <code>waiting_review</code>（round 0，与轮数上限无关）。修复：认领时不再写该标记，只有真正有结果的执行（pushed/rebutted/converged 等）才记录；<code>dirty/no/stale worktree</code> 预检暂停不写；加载旧状态时若 round=0 且最近一次是预检暂停则清零误写标记，使 <code>立即检查</code>/巡检可重新排队。</li>
+</ul>
+<p>验证：单测 29/29（新增预检暂停后重试、旧状态恢复、轮数配置、旧项迁移 4 个用例）；线上 177（b1216.14）<code>defaultMaxRounds=5</code>，8 个托管项均显示 n/5，<code>!41046</code> 已从 <code>waiting_review/已处理过</code> 恢复为 <code>paused_no_worktree</code>（<code>lastDispatchedSha</code> 为空，等待「准备 worktree」继续）；0 pageerror。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261217-1255</code> → scp → 计划任务 <code>redmine-board</code> 重启（PID 57624）。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

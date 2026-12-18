@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.21</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.22</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -906,7 +906,7 @@
                       :class="{ selected: reviewLoopSelectedKey === item.key, 'is-done': reviewLoopBucket(item) === 'done' }"
                       :aria-selected="reviewLoopSelectedKey === item.key"
                       :title="item.issue && item.title ? item.title : null"
-                      @click="wb.reviewLoop.selectedKey = item.key">
+                      @click="selectReviewLoopItem(item.key)">
                 <span class="lp-row-head">
                   <span class="lp-status-pill" :data-tone="reviewLoopRowStatus(item).tone">
                     <span class="lp-state-dot" :data-tone="reviewLoopRowStatus(item).tone" aria-hidden="true"></span>
@@ -983,7 +983,7 @@
           </details>
         </aside>
 
-        <section class="lp-detail" aria-label="托管 MR 详情">
+        <section class="lp-detail" x-ref="lpDetail" aria-label="托管 MR 详情">
           <template x-if="reviewLoopSelectedItem">
             <div class="lp-detail-inner">
               <header class="lp-detail-head">

@@ -1219,6 +1219,12 @@ function workbench() {
     get reviewLoopSelectedKey() {
       return this.reviewLoopSelectedItem?.key || '';
     },
+    selectReviewLoopItem(key) {
+      this.wb.reviewLoop.selectedKey = key;
+      if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
+        this.$nextTick(() => this.$refs.lpDetail?.scrollIntoView({ block: 'start' }));
+      }
+    },
     reviewLoopItemAsMr(item) {
       return item ? { project_id: item.projectId, iid: item.iid } : null;
     },

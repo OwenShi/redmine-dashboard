@@ -95,6 +95,7 @@ token 在 GitLab 网页端创建：**Preferences → Access Tokens**，勾选 `r
 - **清理 worktree（脏工作区）**：`paused_dirty_worktree` 的主按钮是「暂存改动并重试」，点击后先弹出确认框，说明会把该 worktree 的全部未提交改动（含未跟踪文件）`git stash push --include-untracked` 后再重试，并附一段**可复制的终端命令**（`cd <worktree>` / `git status --short` / `git stash …` / `git fetch gitlab <branch> && git reset --hard FETCH_HEAD`），可复制命令自行处理而不让 Runner 代劳。确认后请求经 Runner 心跳下发执行，成功后自动重新检查并排队；失败保留 `paused_dirty_worktree` 与错误说明。命令只读取 `lastReason` 里的 worktree 路径与源分支，不执行远程写操作（fetch 仅更新本地跟踪引用、reset 只改本地 worktree）。
 - **自动收敛左栏**每项按“状态 → 工单主题 → MR 标题 → 编号/状态/分支”排布：首行是状态（已收敛、Draft 待移除、CI/AI 审查中、缺 worktree 等）加 `!MR`，中间是 Redmine 工单主题（主）和 MR 标题（次，等宽小字），底行是 `#工单` 编号 chip、工单状态胶囊和分支 chip；已收敛项整体弱化，状态一眼可扫。详情页可点击跳转工单；顶部计数含 Draft 跳过项（tooltip 已注明）。
 - **URL 状态**：当前页签、工作台队列/项目/版本/标签/搜索/选中项写入 query string，刷新保持、可分享、浏览器前进后退可用。
+- **移动端适配**：窄屏（≤900px）工作台与自动收敛页自动切换为「列表 + 详情」纵向布局，点击事项后自动定位到详情；看板在 ≤900px 将七列表格改为卡片行，筛选下拉与视图面板改为底部面板，看板抽屉全屏、CI 弹窗改为底部抽屉；顶部导航、队列工具栏、操作按钮与表单控件使用触屏尺寸，输入框与选择器 16px 防止 iOS 自动放大，320–390px 窄屏无横向溢出。
 - **工作台标签页**：`←/→` 方向键可切换页签，列表与托管 MR 使用 listbox/option 语义；「移除托管」「重置轮次」有二次确认。
 - **MR 徽标**可跳转到 MR 页面，冲突和未解决讨论使用不同图标。点击 `CI` 可查看失败和运行中的 job 数量，选择「仅看失败」并在行内查看失败原因。
 - **折叠**：点击版本行或状态列头收起/展开，偏好自动记忆

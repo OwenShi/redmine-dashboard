@@ -237,6 +237,7 @@
   position: relative;
   width: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   padding: 10px 13px;
   text-align: left;
@@ -247,6 +248,7 @@
   cursor: pointer;
   transition: background 0.12s;
 }
+.wb-row > *, .wb-row-top > *, .wb-row-meta > * { min-width: 0; max-width: 100%; }
 .wb-row:first-child { border-top: 0; }
 .wb-row:hover { background: var(--surface-2); }
 .wb-row.wb-selected { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--line-strong); }
@@ -1238,3 +1240,144 @@ a.wb-ref-link:focus-visible,
 .lp-hero-pill[data-tone="danger"] { color: var(--bad); }
 .lp-issue-no { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--accent-strong); font-size: 12px; line-height: 1.5; }
 .lp-detail-meta { align-items: center; }
+
+/* ════════════ 移动端适配（2026-12-18）════════════ */
+@media (max-width: 900px) {
+  .wb-queue-pane, .wb-detail, .wb-brief { scroll-margin-top: 108px; }
+  .wb-list { max-height: min(52dvh, 520px); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .wb-tag-filter { -webkit-overflow-scrolling: touch; }
+  .lp-layout { gap: 12px; }
+  .lp-side { max-height: none; }
+  .lp-list { max-height: min(48dvh, 460px); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .lp-side, .lp-detail { scroll-margin-top: 108px; }
+  .lp-settings[open] { max-height: none; overflow: visible; }
+  .lp-detail-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .lp-detail-title { width: 100%; }
+  .lp-detail-actions { width: 100%; justify-content: flex-start; }
+}
+
+@media (max-width: 700px) {
+  .wb, .lp { padding-top: 8px; padding-bottom: 22px; }
+
+  /* 工作台工具栏与队列 */
+  .wb-toolbar { gap: 8px; margin-bottom: 10px; }
+  .wb-seg { width: 100%; justify-content: flex-start; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .wb-seg, .lp-filters { scrollbar-width: none; }
+  .wb-seg::-webkit-scrollbar, .lp-filters::-webkit-scrollbar { display: none; }
+  .wb-seg-btn { flex: 1 0 auto; justify-content: center; min-height: 38px; padding: 7px 8px; font-size: 12.5px; gap: 5px; }
+  .wb-controls { width: 100%; justify-content: flex-start; gap: 6px; }
+  .wb-search-box { flex: 1 1 100%; min-width: 0; max-width: none; }
+  .wb-search-box input { height: 42px; font-size: 16px; }
+  .wb-controls > .filter-chip { min-height: 38px; }
+  .wb-sync { margin-left: auto; }
+  .wb-tag-filter { padding: 6px 8px; }
+  .wb-tag-filter-btn { min-height: 34px; padding: 4px 8px; }
+  .wb-list { max-height: min(46dvh, 420px); }
+  .wb-row { min-height: 0; padding: 11px 12px; gap: 6px; }
+  .wb-row-meta { align-items: flex-start; gap: 5px 8px; }
+  .wb-row-reference, .wb-row-tags { gap: 4px 6px; }
+  .wb-stale-toggle { min-height: 42px; padding: 10px 12px; }
+
+  /* 工作台详情与 MR 卡片 */
+  .wb-detail-bar { padding: 10px 12px; gap: 6px 8px; align-items: flex-start; }
+  .wb-detail-reference { flex: 1 1 100%; gap: 4px 6px; }
+  .wb-detail-bar .wb-actions { width: 100%; justify-content: flex-start; gap: 6px; }
+  .wb-detail-bar .wb-actions .wb-link { display: inline-flex; align-items: center; min-height: 36px; }
+  .wb-detail-head, .wb-detail-section, .wb-change { padding: 12px; }
+  .wb-detail-head h3 { margin-bottom: 8px; font-size: 16px; line-height: 1.45; }
+  .wb-detail-subline { gap: 5px 6px; }
+  .wb-meta-strip { gap: 5px 6px; }
+  .wb-meta-chip { white-space: normal; }
+  .wb-branch-pill { flex-wrap: wrap; gap: 6px; }
+  .wb-branch-pill .wb-branch-chip { flex: 1 1 100%; }
+  .wb-kv-grid { grid-template-columns: 1fr; gap: 6px; }
+  .wb-kv { align-items: flex-start; }
+  .wb-kv-v { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+  .wb-mini-btn { min-height: 36px; padding: 6px 10px; }
+  .wb-focus { padding: 11px 12px; }
+  .wb-focus-main { align-items: flex-start; }
+  .wb-focus-button { min-height: 38px; padding: 7px 12px; }
+  .wb-mr-card { padding: 11px 12px; gap: 8px; }
+  .wb-mr-head { gap: 6px; }
+  .wb-mr-ident { flex: 1 1 100%; align-items: flex-start; gap: 6px; }
+  .wb-mr-title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .wb-mr-links { width: 100%; margin-left: 0; padding-top: 0; justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
+  .wb-mr-links .wb-quiet-link { display: inline-flex; align-items: center; min-height: 32px; }
+  .wb-mr-meta { gap: 4px 8px; }
+  .wb-mr-owner { flex-basis: 100%; }
+  .wb-mr-branch { white-space: normal; }
+  .wb-mr-card .wb-loop-bar { padding-top: 8px; }
+  .conclusion { grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 8px; padding: 11px 12px; }
+  .conclusion-actions { justify-content: flex-start; }
+  .conclusion-actions > * { flex: 1 1 auto; justify-content: center; }
+  .wb-loop-primary { min-height: 38px; padding: 8px 12px; }
+  .wb-loop-controls { width: 100%; margin-left: 0; gap: 8px; }
+  .wb-loop-select { width: 100%; max-width: none; min-height: 40px; font-size: 16px; }
+  .wb-loop-picker { gap: 8px; }
+  .wb-loop-picker .wb-text-btn { min-height: 34px; padding: 5px 8px; }
+  .wb-loop-session, .wb-loop-latest { padding: 10px; }
+  .wb-loop-log, .wb-loop-live { max-height: 180px; }
+  .wb-discussion { padding: 10px; }
+  .wb-empty { padding: 18px 12px; }
+
+  /* 自动收敛页头、列表与详情 */
+  .lp-head { gap: 10px; padding-bottom: 10px; }
+  .lp-title-row { gap: 6px 10px; }
+  .lp-title-row h2 { font-size: 18px; }
+  .lp-meta { overflow-wrap: anywhere; }
+  .lp-sub { margin-top: 4px; }
+  .lp-head-actions { width: 100%; gap: 6px; }
+  .lp-head-actions .lp-btn { flex: 1 1 auto; justify-content: center; min-height: 38px; padding: 7px 10px; }
+  .lp-filters { padding: 6px; gap: 2px; }
+  .lp-filter { flex: 1 0 auto; justify-content: center; min-height: 36px; padding: 6px 8px; }
+  .lp-row { padding: 10px; gap: 4px; }
+  .lp-row-meta { flex-wrap: wrap; overflow: visible; gap: 4px 6px; }
+  .lp-row-meta .wb-branch-chip { flex: 0 1 auto; max-width: 100%; }
+  .lp-settings { padding: 10px 12px; }
+  .lp-settings .wb-loop-field { margin-top: 10px; }
+  .lp-settings .wb-loop-select { width: 100%; min-height: 40px; font-size: 16px; }
+  .lp-settings .lp-head-actions { width: 100%; }
+  .lp-settings .lp-btn { min-height: 40px; }
+  .lp-empty-list { padding: 16px 12px; }
+  .lp-detail-inner { padding: 12px; gap: 10px; }
+  .lp-detail-idrow { flex-direction: column; align-items: flex-start; gap: 3px; }
+  .lp-detail-idrow h3 { width: 100%; font-size: 16px; }
+  .lp-detail-actions { gap: 8px; }
+  .lp-detail-actions .lp-btn { flex: 1 1 auto; justify-content: center; min-height: 40px; padding: 8px 12px; white-space: nowrap; }
+  .lp-toolbar { margin: 0; gap: 4px 6px; }
+  .lp-toolbar .lp-quiet { min-height: 36px; padding: 6px 8px; font-size: 13px; white-space: nowrap; }
+  .lp-toolbar-spacer { display: none; }
+  .lp-toolbar .lp-quiet.danger { margin-left: auto; }
+  .lp-config { display: grid; gap: 8px; padding: 10px; }
+  .lp-config label { width: 100%; display: grid; gap: 4px; }
+  .lp-config .lp-select { width: 100%; min-height: 40px; font-size: 16px; padding: 6px 8px; }
+  .lp-disclosure summary { min-height: 32px; display: flex; align-items: center; }
+
+  /* 覆盖层、查找、快捷键、确认框、提示 */
+  .wb-overlay { padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); align-items: start; }
+  .wb-palette { width: 100%; max-height: calc(100dvh - 24px); }
+  .wb-palette-input { padding: 10px 12px; gap: 6px; }
+  .wb-palette-input .filter-chip { flex: none; min-height: 36px; }
+  .wb-result { padding: 11px 12px; gap: 8px; }
+  .wb-palette-footer { padding: 10px 12px; }
+  .wb-copy { padding: 14px; }
+  .wb-copy textarea { font-size: 16px; min-height: 150px; }
+  .wb-keys { padding: 14px; }
+  .wb-keys-row { padding: 9px 0; }
+  .wb-confirm { width: 100%; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 16px; gap: 12px; }
+  .wb-confirm-actions { flex-direction: column; gap: 8px; }
+  .wb-confirm-actions .filter-chip { width: 100%; min-height: 42px; justify-content: center; }
+  .wb-confirm-cmd-text { max-height: 150px; }
+  .wb-toast { left: 12px; right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); max-width: none; text-align: center; }
+  .wb-inline input { min-height: 42px; font-size: 16px; }
+  .wb-loop-field input { font-size: 16px; }
+}
+
+@media (max-width: 480px) {
+  .wb-seg-btn { padding: 7px 7px; font-size: 12px; gap: 4px; }
+  .lp-head-actions .lp-btn { flex: 1 1 calc(50% - 3px); }
+}
+
+@media (max-width: 360px) {
+  .wb-search-trigger { width: 34px; min-width: 34px; height: 34px; min-height: 34px; }
+}

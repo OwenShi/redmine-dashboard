@@ -214,6 +214,7 @@ function dashboard() {
 
     switchTab(t) {
       if (t === 'recent') t = 'board';
+      const changed = this.tab !== t;
       this.tab = t;
       if (t === 'board' && !this.overview && !this.syncing) this.loadOverview();
       if (t === 'workbench' && !this.wb.fetchedAt && !this.syncing) this.refreshWorkbench();
@@ -222,6 +223,9 @@ function dashboard() {
         this.scheduleReviewLoopRefresh();
       }
       this.syncUrl();
+      if (changed && typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
+        this.$nextTick(() => window.scrollTo({ top: 0, behavior: 'auto' }));
+      }
     },
 
     updateDashboardProjection() {

@@ -80,12 +80,15 @@
   .after-focus .more{font-size:12px;color:#8b929d;margin:0;padding-left:17px}
   .after-focus .act{margin-left:auto;padding:5px 10px;border:1px solid #2c323c;border-radius:6px;background:transparent;color:#d5dae2;font-size:12px}
   .note{font-size:12px;color:var(--mute);margin-top:8px}
+  .mobile-shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:18px 0 22px}
+  .mobile-shots figure{margin:0}
+  .mobile-shots figure img{width:100%;height:auto}
   footer{margin-top:70px;padding-top:18px;border-top:1px solid var(--line-soft);font:11.5px var(--mono);color:var(--mute)}
   @media (max-width: 900px){
     .layout{display:block}
     nav{display:none}
     main{padding:28px 18px 64px}
-    .grid2,.cmp,.kpi{grid-template-columns:1fr}
+    .grid2,.cmp,.kpi,.mobile-shots{grid-template-columns:1fr}
   }
 </style>
 </head>
@@ -119,6 +122,7 @@
   <a class="sub" href="#batch19">6.15 人工评论批次修复与自动关闭</a>
   <a class="sub" href="#batch20">6.16 批次覆盖全部待处理评论</a>
   <a class="sub" href="#batch21">6.17 状态配色、链接一致性、流式进度与默认 10 轮</a>
+  <a class="sub" href="#mobile20261218">6.18 移动端样式支持（b1216.22）</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -729,6 +733,23 @@
 <p>验证：<code>node --check</code>（<code>review-loop-runner.js</code> / <code>review-loop-server.js</code> / <code>workbench.js</code>）与 <code>git diff --check</code> 通过；单测 <strong>46/46</strong>（新增默认 10 轮与迁移、agy 真实事件格式 / 工具失败 / UTF-8 分片、progress 不重写 state 等用例）；真实 Claude 最小调用输出 19 行事件并得到 <code>模型会话已启动 → AI：OK</code>，真实 agy 调用得到 <code>模型会话已启动 → 运行命令 → 命令完成 → AI：AGY_OK</code>。线上 177（<code>b1216.21</code>）此前浏览器核验：Testable / Resolved / Mergeable 计算色分别为 <code>rgb(76, 204, 230)</code>、<code>rgb(61, 214, 140)</code>、<code>rgb(244, 114, 182)</code>，标题与编号均可外链且左栏整行行为保留；<code>/api/review-loop/state</code> 200、Runner 在线（PID 91790、能力 agy / claude）、4 个托管项 <code>maxRounds=10</code>。</p>
 <p class="note">部署：首轮 177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1619</code> → scp 9 文件 → 终止旧 PID 59148 经计划任务 <code>redmine-board</code> 重启（PID 62596）；本机 Runner PID 85592。补齐 agy 解析后再备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1632</code> → scp <code>review-loop-runner.js / tests/review-loop.test.js</code>，远端 SHA-256 与本机一致；因 177 服务端与前端文件无新增变化未重复重启，本机 <code>bash runner-service.sh restart</code>（PID 85592 → 91790）。</p>
 
+<h2 id="mobile20261218">6.18 移动端样式支持（2026-12-18，b1216.22）</h2>
+<p>排查发现 <code>board.css</code> 的 980px 断点里残留了已删除时间线代码的孤立声明和多余的右花括号，浏览器因此丢弃了后续整个 700px 移动端规则块，导致已有窄屏样式实际失效。本次在修复该解析问题的同时，补齐了工作台、自动收敛、看板、抽屉和表单的移动端体验：</p>
+<ul>
+<li><strong>全局头部与弹层</strong>：移动端头部改为「品牌 + 操作区」自适应换行并以整行等宽页签作为第二行；≤360px 进一步压缩图标、下拉与字号（320px 下看板头部从 197px 降至 143px，工作台/自动收敛 105px）。<code>.dd-menu</code> 与 <code>.dd-popover</code> 在 ≤700px 改为距底部 12px 的固定面板（最大 65dvh / 75dvh，列表项 42px），筛选、视图、显示范围菜单不再贴边溢出；全局查找、快捷键、确认框、复制框和 toast 改为全宽触屏布局，并保留 <code>env(safe-area-inset-*)</code> 安全区。</li>
+<li><strong>工作台</strong>：工具栏分段按钮、搜索、筛选 chip 支持触屏滚动；队列列表在窄屏限制为 <code>min(46dvh, 420px)</code> 并修复 <code>.wb-row</code> 单列网格约束，长分支名不再把整行撑出横向滚动条；选中事项后自动滚动到详情并预留吸顶头部高度（<code>scroll-margin-top</code>）。详情栏、MR 卡片标题、分支、讨论、元信息与结论区单列堆叠，按钮与输入控件使用 38–42px 触屏高度，输入框与选择器 16px 防止 iOS 自动放大。</li>
+<li><strong>自动收敛</strong>：窄屏上下布局，列表限制 <code>min(48dvh, 460px)</code>；新增 <code>selectReviewLoopItem()</code>，点击托管项后自动定位到详情，标签/分支等元信息允许换行；详情标题与动作区纵向排布，模型配置、总设置、日志、会话详情全部单列适配；切换页签时自动回到页面顶部。</li>
+<li><strong>看板</strong>：≤900px 将七列表格转为卡片行（类型/更新 → 主题与编号 → 优先级/截止/进度 → MR 徽标），隐藏表头并消除横向滚动；统计条改为上级标题 + 两条横向滚动 chip 行（首屏高度 280px → 151px），类型筛选将「全部」移到首位；看板抽屉在 ≤700px 全屏并固定顶栏与关闭按钮，操作按钮单行排布，CI 弹窗改为底部抽屉、等宽底部操作栏，加载骨架只保留一组可见占位。</li>
+<li><strong>页面切换与回归</strong>：<code>switchTab()</code> 在 ≤900px 切换页签时滚回顶部，避免从详情中段切入新页面；桌面端 1024 / 1440px 布局与原有功能保持不变。</li>
+</ul>
+<p>验证：<code>git diff --check</code>、<code>node --check board.js</code>、<code>node --check workbench.js</code> 通过，单测 <strong>46/46</strong> 通过；本地与线上 177（b1216.22）在 <strong>320 / 360 / 390 / 768 / 1440</strong> 五档视口逐页扫描工作台、自动收敛与看板，全部满足 <code>document.scrollWidth === clientWidth</code>、品牌标题不截断、各主容器无意外横向溢出。390px 线上实测：工作台 52 行队列（列表 342/342、详情 351/351）、自动收敛侧栏与详情 351/351、看板卡片行 351/351、抽屉 381×844 且关闭按钮可见、移动端交互后 0 console error。截图存档见下方。</p>
+<div class="mobile-shots">
+  <figure><img src="assets/mobile-20261218-workbench.png" alt="线上 b1216.22 工作台移动端"><figcaption>390px 工作台：紧凑工具栏、可滚动队列与自动定位详情。</figcaption></figure>
+  <figure><img src="assets/mobile-20261218-loop.png" alt="线上 b1216.22 自动收敛移动端"><figcaption>390px 自动收敛：页头、筛选、列表与统计信息在单屏内可操作。</figcaption></figure>
+  <figure><img src="assets/mobile-20261218-board.png" alt="线上 b1216.22 看板移动端"><figcaption>390px 看板：统计条压缩，七列表格改为卡片行，筛选下拉为底部面板。</figcaption></figure>
+</div>
+<p class="note">部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1725</code> → scp <code>board.css / workbench.css / index.html / workbench.js / board.js / README.md</code> → 终止旧 PID 62596，经计划任务 <code>redmine-board</code> 重启（新 PID 62040）。远端 6 个文件 SHA-256 与本机一致；线上构建号 <code>b1216.22</code>，<code>/api/review-loop/state</code> 200、Runner 在线（PID 91790、能力 agy / claude），4 个托管项均保持 10 轮。</p>
+
 <h2 id="appendix">附录：实测数据</h2>
 <table>
 <thead><tr><th>指标</th><th>实测值</th><th>参考 / 结论</th></tr></thead>
@@ -750,7 +771,7 @@
 </table>
 <p class="note">截图原件位于 <code>docs/audit-2026-12-16/assets/</code>。样式普查原始 JSON：<code>/tmp/devflow-audit/census.json</code>（临时目录，未入库）。</p>
 
-<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；最新已部署至 172.16.3.177（b1216.21，见 6.17 节）</footer>
+<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；最新已部署至 172.16.3.177（b1216.22，见 6.18 节）</footer>
 </main>
 </div>
 </body>

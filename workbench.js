@@ -418,7 +418,7 @@ function workbench() {
         tokenConfigured: false,
         writeAllowed: false,
         defaultRunner: 'agy',
-        defaultMaxRounds: 5,
+        defaultMaxRounds: 10,
         aiUser: 'code-ai',
         runner: null,
         items: {},
@@ -1141,7 +1141,7 @@ function workbench() {
       rl.tokenConfigured = Boolean(data.tokenConfigured);
       rl.writeAllowed = Boolean(data.writeAllowed);
       rl.defaultRunner = data.defaultRunner || 'agy';
-      rl.defaultMaxRounds = Number(data.defaultMaxRounds) || rl.defaultMaxRounds || 5;
+      rl.defaultMaxRounds = Number(data.defaultMaxRounds) || rl.defaultMaxRounds || 10;
       rl.aiUser = data.aiUser || 'code-ai';
       rl.runner = data.runner || null;
       rl.items = mergeReviewLoopItems(rl.items, data.items);
@@ -1231,18 +1231,9 @@ function workbench() {
       const issue = item?.issue;
       return issue ? (issue.status || '状态未知') : '';
     },
-    reviewLoopIssueTone(item) {
-      const issue = item?.issue;
-      if (!issue) return 'neutral';
-      if (issue.is_closed) return 'neutral';
-      if (/on[\s_-]?hold/i.test(String(issue.status || ''))) return 'attention';
-      if (/^(testable|resolved|verified|mergeable|closed|released)$/i.test(String(issue.status || ''))) return 'good';
-      return 'waiting';
-    },
-    // 工作台条目：issue 状态 tone 与分支（多条 MR 时取唯一或首条，全部相同时合并）
-    wbEntryStatusTone(entry) {
-      if (!entry || !entry.issue) return 'neutral';
-      return this.reviewLoopIssueTone({ issue: entry.issue });
+    issueStatusClass(status) {
+      const clean = String(status || '').trim();
+      return clean ? 'st-' + clean.replace(/\s+/g, '-') : 'st-unknown';
     },
     wbEntryBranch(entry) {
       if (!entry) return '';
@@ -1413,7 +1404,7 @@ function workbench() {
       if (ai) parts.push(ai);
       const d = item.diagnostics?.discussions;
       if (d) parts.push(`未解决讨论：AI ${d.aiCount ?? item.aiCount ?? 0} · 人类 ${d.humanCount ?? item.humanCount ?? 0}`);
-      parts.push(`${item.runner || 'agy'}${item.model ? ' · ' + item.model : ''} · 第 ${item.round || 0}/${item.maxRounds || 5} 轮`);
+      parts.push(`${item.runner || 'agy'}${item.model ? ' · ' + item.model : ''} · 第 ${item.round || 0}/${item.maxRounds || 10} 轮`);
       return parts.join('  ·  ');
     },
     reviewLoopTechSummary(item) {
@@ -1426,8 +1417,12 @@ function workbench() {
       const parts = [];
       if (active.pid) parts.push(`PID ${active.pid}`);
       else parts.push('进程启动中…');
-      parts.push(`第 ${active.round || item.round + 1 || 1}/${item.maxRounds || 5} 轮`);
-      if (active.startedAt) parts.push(`开始 ${this.formatDateTime(active.startedAt)}`);
+      parts.push(`第 ${active.round || item.round + 1 || 1}/${item.maxRounds || 10} 轮`);
+      if (active.startedAt) {
+        parts.push(`开始 ${this.formatDateTime(active.startedAt)}`);
+        const elapsedMs = Date.now() - Date.parse(active.startedAt);
+        if (Number.isFinite(elapsedMs) && elapsedMs >= 0) parts.push(`已运行 ${this.reviewLoopRunDuration({ durationMs: elapsedMs })}`);
+      }
       if (active.cwd) parts.push(`目录 ${active.cwd}`);
       return parts.join(' · ');
     },
@@ -1585,9 +1580,9 @@ function workbench() {
     reviewLoopMaxRoundsChoice(mr) {
       const key = this.reviewLoopMrKey(mr);
       const existing = this.reviewLoopItem(mr);
-      if (existing) return Number(existing.maxRounds) || this.wb.reviewLoop.defaultMaxRounds || 5;
+      if (existing) return Number(existing.maxRounds) || this.wb.reviewLoop.defaultMaxRounds || 10;
       if (key && this.wb.reviewLoop.draftMaxRounds[key] !== undefined) return this.wb.reviewLoop.draftMaxRounds[key];
-      return this.wb.reviewLoop.defaultMaxRounds || 5;
+      return this.wb.reviewLoop.defaultMaxRounds || 10;
     },
     reviewLoopMaxRoundsOptions(mr) {
       const current = this.reviewLoopMaxRoundsChoice(mr);
@@ -2116,6 +2111,10 @@ function workbench() {
       })[status] || (ACTIVE_PIPELINES.has(status) ? 'CI 进行中' : 'CI 未核实');
     },
     workbenchIssueUrl(id) { return (this.wb.config?.redmineUrl || '') + '/issues/' + id; },
+    workbenchEntryUrl(entry) {
+      if (!entry) return '';
+      return entry.url || (entry.issue ? this.workbenchIssueUrl(entry.issue.id) : (entry.mrs?.[0]?.web_url || ''));
+    },
 
     wbChangeFilters(resetVersion = false) {
       if (resetVersion) this.wb.version = '';

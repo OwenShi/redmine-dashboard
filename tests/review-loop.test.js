@@ -14,6 +14,7 @@ const {
   parseLoopResult,
   buildSingleRoundPrompt,
   buildRunnerCommand,
+  createRunnerOutputProcessor,
   detectCli,
   parseAgyModelsOutput,
   detectClaudeModels,
@@ -1111,8 +1112,26 @@ test('旧状态恢复：round=0 且最近一次是预检暂停时，清除误写
   }
 });
 
-test('旧状态迁移：maxRounds=3 的旧托管项载入时升级为新的默认轮数', async () => {
-  const h = createHarness({ defaultMaxRounds: 5 });
+test('默认最大收敛轮数为 10 轮', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    const st = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(st.body.defaultMaxRounds, 10);
+    const watched = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
+    });
+    assert.equal(watched.body.item.maxRounds, 10);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('旧状态中的默认 5 轮首次迁移为 10，之后显式设置的 5 轮保持不变', async () => {
+  const h = createHarness({ defaultMaxRounds: 10 });
   try {
     const auth = { 'x-review-loop-token': 'secret-token' };
     await h.call({
@@ -1122,21 +1141,38 @@ test('旧状态迁移：maxRounds=3 的旧托管项载入时升级为新的默�
       body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
     });
     const raw = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
-    raw.items['23!40907'].maxRounds = 3;
+    raw.items['23!40907'].maxRounds = 5;
+    delete raw.defaults;
     fs.writeFileSync(h.stateFile, JSON.stringify(raw));
-    const api2 = createReviewLoopApi({
+    const makeApi = () => createReviewLoopApi({
       gitlabAvailable: true,
       stateFile: h.stateFile,
       token: 'secret-token',
       allowedHosts: new Set(['172.16.3.177:7788']),
       gitlabGet: h.gitlabGet,
       gitlabGetPages: h.gitlabGetPages,
-      defaultMaxRounds: 5,
+      defaultMaxRounds: 10,
       sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
     });
+    const api2 = makeApi();
     const res = {};
     await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
-    assert.equal(res.body.items['23!40907'].maxRounds, 5);
+    assert.equal(res.body.defaultMaxRounds, 10);
+    assert.equal(res.body.items['23!40907'].maxRounds, 10);
+
+    const setFive = {};
+    await api2.handleRequest(createMockReq({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, maxRounds: 5, skipEvaluate: true },
+    }), setFive, new URL('/api/review-loop/watch', 'http://172.16.3.177:7788'));
+    assert.equal(setFive.body.item.maxRounds, 5);
+
+    const api3 = makeApi();
+    const res3 = {};
+    await api3.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res3, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    assert.equal(res3.body.items['23!40907'].maxRounds, 5);
   } finally {
     h.cleanup();
   }
@@ -1162,7 +1198,7 @@ test('自动收敛默认轮数可通过 REVIEW_LOOP_MAX_ROUNDS 配置，且 watc
       body: { projectId: 23, iid: 40907, maxRounds: 6 },
     });
     assert.equal(watched2.body.item.maxRounds, 6);
-    // 超过 10 回退默认
+    // 超出 1–50 时回退到当前值
     const watched3 = await h.call({
       method: 'POST',
       urlPath: '/api/review-loop/watch',
@@ -1417,6 +1453,41 @@ test('执行会话可观测：实时进程/命令/日志与完成后改动历史
     assert.equal(item.runs[0].afterHead, '7777777');
     assert.match(item.runs[0].logTail, /final log tail/);
     assert.equal(item.lastReason, '已修复并推送');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Runner 进度仅日志尾部变化时不更新 updatedAt 或重写 state 文件', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    const claim = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    const jobId = claim.body.job.jobId;
+    const before = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    const beforeUpdatedAt = before.body.items['23!40907'].updatedAt;
+    const fileBefore = fs.readFileSync(h.stateFile, 'utf8');
+
+    const progress = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId, phase: 'progress', logTail: '• 读取文件：html/a.vue' },
+    });
+    assert.equal(progress.statusCode, 200);
+    assert.equal(progress.body.item.activeRun.logTail, '• 读取文件：html/a.vue');
+
+    const after = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(after.body.items['23!40907'].activeRun.logTail, '• 读取文件：html/a.vue');
+    assert.equal(after.body.items['23!40907'].logTail, '');
+    assert.equal(after.body.items['23!40907'].updatedAt, beforeUpdatedAt);
+    assert.equal(fs.readFileSync(h.stateFile, 'utf8'), fileBefore);
   } finally {
     h.cleanup();
   }
@@ -1836,11 +1907,14 @@ test('review-loop-runner 纯函数：parseLoopResult、buildRunnerCommand、dete
   assert.equal(agyCmd.bin, '/usr/local/bin/agy');
   assert.ok(agyCmd.args.includes('--mode'));
   assert.ok(agyCmd.args.includes('--print-timeout'));
+  assert.equal(agyCmd.args[agyCmd.args.indexOf('--output-format') + 1], 'stream-json');
 
   const claudeCmd = buildRunnerCommand({ ...jobBase, runner: 'claude' }, bins, {});
   assert.equal(claudeCmd.bin, '/usr/local/bin/claude');
   assert.ok(claudeCmd.args.includes('--permission-mode'));
   assert.equal(claudeCmd.args[claudeCmd.args.indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.equal(claudeCmd.args[claudeCmd.args.indexOf('--output-format') + 1], 'stream-json');
+  assert.ok(claudeCmd.args.includes('--verbose'));
   const allowedAt = claudeCmd.args.indexOf('--allowedTools');
   assert.ok(allowedAt > 0);
   assert.match(claudeCmd.args[allowedAt + 1], /Bash/);
@@ -1851,6 +1925,110 @@ test('review-loop-runner 纯函数：parseLoopResult、buildRunnerCommand、dete
   const detected = detectCli();
   assert.ok(detected.agy, '应在当前 Mac 探测到 agy');
   assert.ok(detected.claude, '应在当前 Mac 探测到 claude');
+});
+
+test('Runner stream-json 处理器生成精简实时步骤并保留最终结果解析', () => {
+  const processor = createRunnerOutputProcessor();
+  processor.pushStdout(JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model' }) + '\n');
+  processor.pushStdout(JSON.stringify({
+    type: 'assistant',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '我会先检查评论并读取相关文件。' },
+        { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'html/src/AddHaCluster.vue' } },
+        { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'yarn test:unit AddHaCluster' } },
+        { type: 'thinking', thinking: '不应出现在实时输出' },
+      ],
+    },
+  }) + '\n');
+  processor.pushStdout(JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '18 passed\nDone' }],
+    },
+  }) + '\n');
+  processor.pushStdout(JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '处理完成\nMR_REVIEW_LOOP_RESULT: {"status":"pushed","reason":"修复完成","headSha":"abc1234","fixedCount":1,"rebuttedCount":0,"humanBlocked":false,"draftSkipped":false}',
+  }) + '\n');
+  processor.pushStderr('[claude-code:unrecognized_model] {"model":"test"}\n');
+  processor.finish();
+
+  const progress = processor.getProgressTail();
+  assert.match(progress, /模型会话已启动/);
+  assert.match(progress, /AI：我会先检查评论并读取相关文件/);
+  assert.match(progress, /读取文件：html\/src\/AddHaCluster\.vue/);
+  assert.match(progress, /运行命令：yarn test:unit AddHaCluster/);
+  assert.match(progress, /命令完成：Done/);
+  assert.equal(progress.includes('不应出现在实时输出'), false);
+  assert.equal(progress.includes('unrecognized_model'), false);
+  assert.ok(progress.length <= 4000);
+
+  const output = processor.getOutput(0);
+  assert.match(output, /MR_REVIEW_LOOP_RESULT:/);
+  const parsed = parseLoopResult(output, { beforeHead: 'old', afterHead: 'abc1234', exitCode: 0 });
+  assert.equal(parsed.status, 'pushed');
+  assert.equal(parsed.reason, '修复完成');
+  assert.equal(parsed.newHeadSha, 'abc1234');
+  assert.match(processor.getStderr(), /unrecognized_model/);
+
+  const plain = createRunnerOutputProcessor();
+  plain.pushStdout('plain log\nMR_REVIEW_LOOP_RESULT: {"status":"rebutted","reason":"无需修改"}\n');
+  plain.finish();
+  assert.equal(parseLoopResult(plain.getOutput(0), {}).status, 'rebutted');
+});
+
+test('Runner 兼容 agy 字符串 event stream-json 实时进度与结果提取', () => {
+  const processor = createRunnerOutputProcessor();
+  const push = (obj) => processor.pushStdout(JSON.stringify(obj) + '\n');
+  push({ event: 'init', conversation_id: 'c-agy', init: { cwd: '/tmp', tools: ['run_command'], permission_mode: 'request-review' } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 0, state: 'DONE', step_type: 'user_input' } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: '先检查评' } });
+  assert.match(processor.getProgressTail(), /AI：先检查评/);
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: '论并运行测试。' } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: ' ' } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'yarn test:unit Foo' } } } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'yarn test:unit Foo' }, output: 'Command exited with code 0.\n\nCommand output:\n18 passed\nDone' } } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 3, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: { AbsolutePath: '/repo/src/Foo.vue' } } } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 4, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'false' } } } });
+  push({ event: 'step_update', step_update: { conversation_id: 'c-agy', step_index: 4, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { output: 'Command exited with code 1.\n\nCommand output:\nerror details' } } });
+  const finalResponse = '已修复 1 条评论。\nMR_REVIEW_LOOP_RESULT: {"status":"pushed","reason":"修复完成","headSha":"abc1234","fixedCount":1,"rebuttedCount":0,"humanBlocked":false,"draftSkipped":false}';
+  push({ event: 'result', result: { conversation_id: 'c-agy', status: 'SUCCESS', response: finalResponse } });
+  processor.finish();
+
+  const progress = processor.getProgressTail();
+  assert.match(progress, /模型会话已启动/);
+  assert.match(progress, /AI：先检查评论并运行测试/);
+  assert.match(progress, /运行命令：yarn test:unit Foo/);
+  assert.match(progress, /命令完成：Done/);
+  assert.match(progress, /读取文件：\/repo\/src\/Foo\.vue/);
+  assert.match(progress, /! 工具失败（run_command）：error details/);
+  assert.ok(progress.length <= 4000);
+
+  const parsed = parseLoopResult(processor.getOutput(0), { beforeHead: 'old', afterHead: 'abc1234', exitCode: 0 });
+  assert.equal(parsed.status, 'pushed');
+  assert.equal(parsed.reason, '修复完成');
+  assert.equal(parsed.newHeadSha, 'abc1234');
+
+  const failed = createRunnerOutputProcessor();
+  failed.pushStdout(JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '模型执行失败' } }) + '\n');
+  failed.finish();
+  assert.match(failed.getProgressTail(), /执行失败（ERROR）/);
+
+  const utf8Processor = createRunnerOutputProcessor();
+  const utf8Line = Buffer.from(JSON.stringify({
+    event: 'step_update',
+    step_update: { conversation_id: 'c-utf8', step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: '中文实时输出' },
+  }) + '\n', 'utf8');
+  const splitAt = utf8Line.indexOf(Buffer.from('实')) + 1;
+  utf8Processor.pushStdout(utf8Line.subarray(0, splitAt));
+  utf8Processor.pushStdout(utf8Line.subarray(splitAt));
+  assert.match(utf8Processor.getProgressTail(), /AI：中文实时输出/);
+  utf8Processor.finish();
 });
 
 test('看板远程管理 Runner：暂停/恢复接单、中止当前任务、一键重启（consume-once）', async () => {

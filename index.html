@@ -141,7 +141,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.20</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.21</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -367,8 +367,8 @@
                         <span class="wb-row-reference">
                           <span class="wb-ref" x-text="entry.label"></span>
                           <span class="wb-status-pill" x-show="entry.issue && entry.status"
-                                :data-tone="wbEntryStatusTone(entry)">
-                            <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                                :class="issueStatusClass(entry.issue?.status)">
+                            <span class="wb-tone-dot" aria-hidden="true"></span>
                             <span x-text="entry.status"></span>
                           </span>
                           <span class="wb-note-chip" x-show="entry.project" x-text="entry.project" :title="entry.project"></span>
@@ -416,8 +416,8 @@
                             <span class="wb-row-reference">
                               <span class="wb-ref" x-text="entry.label"></span>
                               <span class="wb-status-pill" x-show="entry.issue && entry.status"
-                                    :data-tone="wbEntryStatusTone(entry)">
-                                <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                                    :class="issueStatusClass(entry.issue?.status)">
+                                <span class="wb-tone-dot" aria-hidden="true"></span>
                                 <span x-text="entry.status"></span>
                               </span>
                               <span class="wb-note-chip" x-show="entry.project" x-text="entry.project" :title="entry.project"></span>
@@ -452,10 +452,12 @@
               <div class="wb-detail-shell">
                 <div class="wb-detail-bar">
                   <div class="wb-detail-reference">
-                    <span class="wb-ref" x-text="entry.label"></span>
+                    <a class="wb-ref wb-ref-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
+                       :title="entry.issue ? '在 Redmine 打开 ' + entry.label : '在 GitLab 打开 ' + entry.label" x-text="entry.label"></a>
+                    <span class="wb-ref" x-show="!workbenchEntryUrl(entry)" x-text="entry.label"></span>
                     <span class="wb-status-pill" x-show="entry.issue && entry.status"
-                          :data-tone="wbEntryStatusTone(entry)">
-                      <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                          :class="issueStatusClass(entry.issue?.status)">
+                      <span class="wb-tone-dot" aria-hidden="true"></span>
                       <span x-text="entry.status"></span>
                     </span>
                     <span class="wb-tag" x-show="entry.mrs[0] && !entry.issue" x-text="mrLabel(entry.mrs[0])"></span>
@@ -463,7 +465,7 @@
                     <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
                   </div>
                   <div class="wb-actions">
-                    <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+                    <a class="wb-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
                     <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)" @click="toggleWorkbenchFollow(entry.ref)"
                             x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
                     <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制上下文</button>
@@ -471,7 +473,11 @@
                 </div>
                 <div class="wb-detail-scroll">
                   <header class="wb-detail-head">
-                    <h3 x-text="entry.title"></h3>
+                    <h3>
+                      <a class="wb-title-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
+                         :title="entry.issue ? '在 Redmine 打开' : '在 GitLab 打开'" x-text="entry.title"></a>
+                      <span x-show="!workbenchEntryUrl(entry)" x-text="entry.title"></span>
+                    </h3>
                     <p class="wb-detail-subline" x-show="entry.project || entry.version">
                       <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
                       <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
@@ -479,8 +485,8 @@
                     <template x-if="entry.issue">
                       <div class="wb-meta-bundle">
                         <div class="wb-meta-strip">
-                          <span class="wb-status-pill" x-show="entry.issue.status" :data-tone="wbEntryStatusTone(entry)">
-                            <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                          <span class="wb-status-pill" x-show="entry.issue.status" :class="issueStatusClass(entry.issue?.status)">
+                            <span class="wb-tone-dot" aria-hidden="true"></span>
                             <span x-text="entry.issue.status"></span>
                           </span>
                           <span class="tracker-tag" x-show="entry.issue.tracker" :class="trackerClass(entry.issue.tracker)">
@@ -618,11 +624,8 @@
                                     <span class="wb-loop-session-engine mono" x-text="(reviewLoopItem(mr)?.activeRun?.runner || reviewLoopItem(mr)?.runner || '') + (reviewLoopItem(mr)?.activeRun?.model ? ' · ' + reviewLoopItem(mr)?.activeRun?.model : '')"></span>
                                   </div>
                                   <p class="wb-loop-session-meta wb-muted" x-text="reviewLoopActiveMeta(reviewLoopItem(mr))"></p>
-                                  <details class="wb-loop-details" x-show="reviewLoopItem(mr)?.activeRun?.logTail || reviewLoopItem(mr)?.activeRun?.command">
-                                    <summary>实时输出</summary>
-                                    <p class="wb-loop-cmd mono" x-show="reviewLoopItem(mr)?.activeRun?.command" x-text="reviewLoopItem(mr)?.activeRun?.command"></p>
-                                    <pre class="wb-loop-log" x-text="reviewLoopItem(mr)?.activeRun?.logTail"></pre>
-                                  </details>
+                                  <pre class="wb-loop-log wb-loop-live" x-show="reviewLoopItem(mr)?.activeRun?.logTail" x-text="reviewLoopItem(mr)?.activeRun?.logTail"></pre>
+                                  <p class="wb-loop-progress-wait wb-muted" x-show="!reviewLoopItem(mr)?.activeRun?.logTail">正在等待模型返回进度…</p>
                                 </div>
                                 <div class="wb-loop-latest" x-show="!reviewLoopItem(mr)?.activeRun && (reviewLoopItem(mr)?.runs || []).length">
                                   <div class="wb-loop-latest-head">
@@ -643,6 +646,8 @@
                                   </div>
                                   <p class="wb-loop-facts-line" x-text="reviewLoopFactsText(reviewLoopItem(mr))"></p>
                                   <p class="wb-loop-reason wb-muted" x-show="reviewLoopItem(mr)?.lastReason" x-text="reviewLoopItem(mr)?.lastReason"></p>
+                                  <p class="wb-loop-facts-line mono" x-show="reviewLoopItem(mr)?.activeRun?.command" x-text="'命令：' + reviewLoopItem(mr)?.activeRun?.command"></p>
+                                  <p class="wb-loop-facts-line mono" x-show="reviewLoopItem(mr)?.activeRun?.logPath" x-text="'日志：' + reviewLoopItem(mr)?.activeRun?.logPath"></p>
                                   <div class="wb-loop-blockers" x-show="(reviewLoopItem(mr)?.blockers || []).length">
                                     <template x-for="b in (reviewLoopItem(mr)?.blockers || [])" :key="b.code">
                                       <div class="wb-blocker-row" :data-tone="b.severity">
@@ -915,8 +920,8 @@
                   <template x-if="item.issue">
                     <span class="lp-issue-pair">
                       <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(item)"></span>
-                      <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(item)">
-                        <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(item)" aria-hidden="true"></span>
+                      <span class="wb-status-pill" :class="issueStatusClass(reviewLoopIssueStatus(item))">
+                        <span class="wb-tone-dot" aria-hidden="true"></span>
                         <span x-text="reviewLoopIssueStatus(item)"></span>
                       </span>
                     </span>
@@ -986,13 +991,17 @@
                   <div class="lp-detail-idrow">
                     <a class="lp-detail-iid mono" :href="reviewLoopSelectedItem.webUrl || '#'" target="_blank" rel="noreferrer"
                        x-text="'!' + reviewLoopSelectedItem.iid"></a>
-                    <h3 x-text="reviewLoopSelectedItem.title || reviewLoopSelectedItem.sourceBranch || reviewLoopSelectedItem.key"></h3>
+                    <h3>
+                      <a class="lp-title-link" x-show="reviewLoopSelectedItem.title && reviewLoopSelectedItem.webUrl" :href="reviewLoopSelectedItem.webUrl" target="_blank" rel="noreferrer"
+                         title="在 GitLab 打开" x-text="reviewLoopSelectedItem.title"></a>
+                      <span x-show="!reviewLoopSelectedItem.title || !reviewLoopSelectedItem.webUrl" x-text="reviewLoopSelectedItem.title || reviewLoopSelectedItem.sourceBranch || reviewLoopSelectedItem.key"></span>
+                    </h3>
                   </div>
                   <div class="lp-detail-meta">
                     <a class="lp-issue-link" x-show="reviewLoopSelectedItem.issue" :href="workbenchIssueUrl(reviewLoopSelectedItem.issue?.id)" target="_blank" rel="noreferrer">
                       <span class="lp-issue-no mono" x-text="reviewLoopIssueLabel(reviewLoopSelectedItem)"></span>
-                      <span class="wb-status-pill" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)">
-                        <span class="wb-tone-dot" :data-tone="reviewLoopIssueTone(reviewLoopSelectedItem)" aria-hidden="true"></span>
+                      <span class="wb-status-pill" :class="issueStatusClass(reviewLoopIssueStatus(reviewLoopSelectedItem))">
+                        <span class="wb-tone-dot" aria-hidden="true"></span>
                         <span x-text="reviewLoopIssueStatus(reviewLoopSelectedItem)"></span>
                       </span>
                       <span class="lp-issue-subject" x-text="reviewLoopSelectedItem.issue?.subject || ''"></span>
@@ -1092,11 +1101,8 @@
                   <span class="lp-meta mono" x-text="(reviewLoopSelectedItem.activeRun?.runner || reviewLoopSelectedItem.runner || '') + (reviewLoopSelectedItem.activeRun?.model ? ' · ' + reviewLoopSelectedItem.activeRun.model : '')"></span>
                 </div>
                 <p class="lp-muted" x-text="reviewLoopActiveMeta(reviewLoopSelectedItem)"></p>
-                <details class="lp-disclosure" x-show="reviewLoopSelectedItem.activeRun?.logTail || reviewLoopSelectedItem.activeRun?.command">
-                  <summary>实时输出</summary>
-                  <p class="lp-mono-line" x-show="reviewLoopSelectedItem.activeRun?.command" x-text="reviewLoopSelectedItem.activeRun?.command"></p>
-                  <pre class="wb-loop-log" x-text="reviewLoopSelectedItem.activeRun?.logTail"></pre>
-                </details>
+                <pre class="wb-loop-log wb-loop-live" x-show="reviewLoopSelectedItem.activeRun?.logTail" x-text="reviewLoopSelectedItem.activeRun?.logTail"></pre>
+                <p class="wb-loop-progress-wait wb-muted" x-show="!reviewLoopSelectedItem.activeRun?.logTail">正在等待模型返回进度…</p>
               </div>
 
               <div class="lp-latest" x-show="!reviewLoopSelectedItem.activeRun && (reviewLoopSelectedItem.runs || []).length">
@@ -1114,6 +1120,8 @@
                 <summary>技术细节</summary>
                 <p class="lp-tech-line" x-text="reviewLoopFactsText(reviewLoopSelectedItem)"></p>
                 <p class="lp-tech-line" x-show="reviewLoopSelectedItem.lastReason" x-text="reviewLoopSelectedItem.lastReason"></p>
+                <p class="lp-tech-line mono" x-show="reviewLoopSelectedItem.activeRun?.command" x-text="'命令：' + reviewLoopSelectedItem.activeRun?.command"></p>
+                <p class="lp-tech-line mono" x-show="reviewLoopSelectedItem.activeRun?.logPath" x-text="'日志：' + reviewLoopSelectedItem.activeRun?.logPath"></p>
                 <div class="lp-blockers" x-show="(reviewLoopSelectedItem.blockers || []).length">
                   <template x-for="b in (reviewLoopSelectedItem.blockers || [])" :key="b.code">
                     <div class="lp-blocker">
@@ -1477,10 +1485,12 @@
         <div class="wb-detail-shell">
           <div class="drawer-bar">
             <div class="wb-detail-reference">
-              <span class="wb-ref" x-text="entry.label"></span>
+              <a class="wb-ref wb-ref-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
+                 :title="entry.issue ? '在 Redmine 打开 ' + entry.label : '在 GitLab 打开 ' + entry.label" x-text="entry.label"></a>
+              <span class="wb-ref" x-show="!workbenchEntryUrl(entry)" x-text="entry.label"></span>
               <span class="wb-status-pill" x-show="entry.issue && entry.status"
-                    :data-tone="wbEntryStatusTone(entry)">
-                <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                    :class="issueStatusClass(entry.issue?.status)">
+                <span class="wb-tone-dot" aria-hidden="true"></span>
                 <span x-text="entry.status"></span>
               </span>
               <span class="wb-tag" x-show="entry.mrs[0] && !entry.issue" x-text="mrLabel(entry.mrs[0])"></span>
@@ -1488,7 +1498,7 @@
               <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
             </div>
             <div class="wb-actions">
-              <a class="wb-link" :href="entry.url" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+              <a class="wb-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
               <button class="filter-chip" type="button" x-show="hasWorkbench && entry.issue"
                       @click="openIssueInWorkbench(entry.issue)">在工作台打开</button>
               <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)"
@@ -1501,7 +1511,11 @@
 
           <div class="drawer-scroll">
             <header class="wb-detail-head">
-              <h3 x-text="entry.title"></h3>
+              <h3>
+                <a class="wb-title-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
+                   :title="entry.issue ? '在 Redmine 打开' : '在 GitLab 打开'" x-text="entry.title"></a>
+                <span x-show="!workbenchEntryUrl(entry)" x-text="entry.title"></span>
+              </h3>
               <p class="wb-detail-subline" x-show="entry.project || entry.version">
                 <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
                 <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
@@ -1509,8 +1523,8 @@
               <template x-if="entry.issue">
                 <div class="wb-meta-bundle">
                   <div class="wb-meta-strip">
-                    <span class="wb-status-pill" x-show="entry.issue.status" :data-tone="wbEntryStatusTone(entry)">
-                      <span class="wb-tone-dot" :data-tone="wbEntryStatusTone(entry)" aria-hidden="true"></span>
+                    <span class="wb-status-pill" x-show="entry.issue.status" :class="issueStatusClass(entry.issue?.status)">
+                      <span class="wb-tone-dot" aria-hidden="true"></span>
                       <span x-text="entry.issue.status"></span>
                     </span>
                     <span class="tracker-tag" x-show="entry.issue.tracker" :class="trackerClass(entry.issue.tracker)">
@@ -1642,11 +1656,8 @@
                                     <span class="wb-loop-session-engine mono" x-text="(reviewLoopItem(mr)?.activeRun?.runner || reviewLoopItem(mr)?.runner || '') + (reviewLoopItem(mr)?.activeRun?.model ? ' · ' + reviewLoopItem(mr)?.activeRun?.model : '')"></span>
                                   </div>
                                   <p class="wb-loop-session-meta wb-muted" x-text="reviewLoopActiveMeta(reviewLoopItem(mr))"></p>
-                                  <details class="wb-loop-details" x-show="reviewLoopItem(mr)?.activeRun?.logTail || reviewLoopItem(mr)?.activeRun?.command">
-                                    <summary>实时输出</summary>
-                                    <p class="wb-loop-cmd mono" x-show="reviewLoopItem(mr)?.activeRun?.command" x-text="reviewLoopItem(mr)?.activeRun?.command"></p>
-                                    <pre class="wb-loop-log" x-text="reviewLoopItem(mr)?.activeRun?.logTail"></pre>
-                                  </details>
+                                  <pre class="wb-loop-log wb-loop-live" x-show="reviewLoopItem(mr)?.activeRun?.logTail" x-text="reviewLoopItem(mr)?.activeRun?.logTail"></pre>
+                                  <p class="wb-loop-progress-wait wb-muted" x-show="!reviewLoopItem(mr)?.activeRun?.logTail">正在等待模型返回进度…</p>
                                 </div>
                                 <div class="wb-loop-latest" x-show="!reviewLoopItem(mr)?.activeRun && (reviewLoopItem(mr)?.runs || []).length">
                                   <div class="wb-loop-latest-head">
@@ -1667,6 +1678,8 @@
                                   </div>
                                   <p class="wb-loop-facts-line" x-text="reviewLoopFactsText(reviewLoopItem(mr))"></p>
                                   <p class="wb-loop-reason wb-muted" x-show="reviewLoopItem(mr)?.lastReason" x-text="reviewLoopItem(mr)?.lastReason"></p>
+                                  <p class="wb-loop-facts-line mono" x-show="reviewLoopItem(mr)?.activeRun?.command" x-text="'命令：' + reviewLoopItem(mr)?.activeRun?.command"></p>
+                                  <p class="wb-loop-facts-line mono" x-show="reviewLoopItem(mr)?.activeRun?.logPath" x-text="'日志：' + reviewLoopItem(mr)?.activeRun?.logPath"></p>
                                   <div class="wb-loop-blockers" x-show="(reviewLoopItem(mr)?.blockers || []).length">
                                     <template x-for="b in (reviewLoopItem(mr)?.blockers || [])" :key="b.code">
                                       <div class="wb-blocker-row" :data-tone="b.severity">

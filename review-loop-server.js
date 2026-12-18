@@ -14,6 +14,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const RUNNER_ONLINE_MS = 90_000;
 const MAX_STORED_RUNS = 8;
 const RUN_LOG_TAIL_LIMIT = 2000;
+const ACTIVE_LOG_TAIL_LIMIT = 4000;
 
 function shortText(value, max) {
   return value == null ? '' : String(value).trim().slice(0, max);
@@ -63,7 +64,7 @@ function sanitizeModelList(list) {
   return out;
 }
 
-function normalizeMaxRounds(value, fallback = 5) {
+function normalizeMaxRounds(value, fallback = 10) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 50) return fallback;
   return num;
@@ -231,7 +232,7 @@ function createReviewLoopApi(deps = {}) {
     stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
     token = (process.env.REVIEW_LOOP_TOKEN || '').trim(),
     defaultRunner: configuredDefaultRunner = process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy',
-    defaultMaxRounds: configuredDefaultMaxRounds = process.env.REVIEW_LOOP_MAX_ROUNDS || 5,
+    defaultMaxRounds: configuredDefaultMaxRounds = process.env.REVIEW_LOOP_MAX_ROUNDS || 10,
     aiUser = (process.env.REVIEW_LOOP_AI_USER || 'code-ai').trim() || 'code-ai',
     pollMs = Math.max(15_000, parseInt(process.env.REVIEW_LOOP_POLL_MS || '120000', 10) || 120_000),
     jobTimeoutMs = Math.max(60_000, parseInt(process.env.REVIEW_LOOP_JOB_TIMEOUT_MS || String(35 * 60_000), 10) || 35 * 60_000),
@@ -243,7 +244,7 @@ function createReviewLoopApi(deps = {}) {
     ? injectedAllowedHosts
     : new Set((process.env.WORKBENCH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
   const defaultRunner = normalizeRunner(configuredDefaultRunner, 'agy');
-  const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 5);
+  const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 10);
   const issueCache = new Map();
   const issueInFlight = new Map();
   const ISSUE_CACHE_TTL = Math.max(20, Number(issueCacheTtl) || 60_000);
@@ -375,12 +376,17 @@ function createReviewLoopApi(deps = {}) {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object') {
         const rawControl = parsed.runnerControl && typeof parsed.runnerControl === 'object' ? parsed.runnerControl : {};
+        const storedDefaults = parsed.defaults && typeof parsed.defaults === 'object' ? parsed.defaults : {};
+        const hasStoredDefault = Number(storedDefaults.maxRounds) > 0;
         const items = parsed.items && typeof parsed.items === 'object' ? parsed.items : {};
         for (const item of Object.values(items)) {
           if (!item || typeof item !== 'object') continue;
           if (!(Number(item.maxRounds) > 0)) item.maxRounds = defaultMaxRounds;
-          // 旧版本默认值是 3，且此前没有按项调整入口：载入时把仍为 3 的旧项迁移到新的默认值
-          else if (Number(item.maxRounds) === 3 && defaultMaxRounds !== 3) item.maxRounds = defaultMaxRounds;
+          // 旧版状态没有 defaults 字段，maxRounds=5 表示沿用旧默认值；只在升级首次载入时迁移到新默认值，
+          // 之后用户主动选择的 5 轮会因 defaults.maxRounds 已持久化而保持不被覆盖。
+          else if (!hasStoredDefault && defaultMaxRounds !== 5 && Number(item.maxRounds) === 5) {
+            item.maxRounds = defaultMaxRounds;
+          }
         }
         return {
           items,
@@ -390,12 +396,13 @@ function createReviewLoopApi(deps = {}) {
             restartRequestedAt: typeof rawControl.restartRequestedAt === 'string' ? rawControl.restartRequestedAt : '',
             cancelJobId: typeof rawControl.cancelJobId === 'string' ? rawControl.cancelJobId : '',
           },
+          defaults: { maxRounds: defaultMaxRounds },
         };
       }
     } catch {
       // 首次运行或文件不存在
     }
-    return { items: {}, runner: null, runnerControl: defaultRunnerControl() };
+    return { items: {}, runner: null, runnerControl: defaultRunnerControl(), defaults: { maxRounds: defaultMaxRounds } };
   }
 
   function saveState() {
@@ -1817,12 +1824,18 @@ function createReviewLoopApi(deps = {}) {
       if (!entry) return sendJson(res, 404, { error: '未找到对应的运行任务' });
 
       const stamp = new Date(now()).toISOString();
-      if (typeof body.logTail === 'string') {
+      const isProgress = body.phase === 'progress';
+      if (!isProgress && typeof body.logTail === 'string') {
         entry.logTail = body.logTail.slice(-8000);
       }
-      if (body.phase === 'progress') {
+      if (isProgress) {
         const active = entry.activeRun && typeof entry.activeRun === 'object' ? entry.activeRun : null;
         if (active) {
+          const beforeMeta = JSON.stringify({
+            pid: active.pid, startedAt: active.startedAt, worktreePath: active.worktreePath,
+            cwd: active.cwd, command: active.command, logPath: active.logPath,
+            runner: active.runner, model: active.model,
+          });
           const pidNum = Number(body.pid);
           if (Number.isInteger(pidNum) && pidNum > 0) active.pid = pidNum;
           if (body.event === 'started') {
@@ -1834,10 +1847,17 @@ function createReviewLoopApi(deps = {}) {
             if (typeof body.runner === 'string') active.runner = normalizeRunner(body.runner, entry.runner || defaultRunner);
             if (typeof body.model === 'string') active.model = shortText(body.model, 120);
           }
-          if (typeof body.logTail === 'string') active.logTail = body.logTail.slice(-RUN_LOG_TAIL_LIMIT);
+          if (typeof body.logTail === 'string') active.logTail = body.logTail.slice(-ACTIVE_LOG_TAIL_LIMIT);
+          const afterMeta = JSON.stringify({
+            pid: active.pid, startedAt: active.startedAt, worktreePath: active.worktreePath,
+            cwd: active.cwd, command: active.command, logPath: active.logPath,
+            runner: active.runner, model: active.model,
+          });
+          if (afterMeta !== beforeMeta) {
+            entry.updatedAt = stamp;
+            saveState();
+          }
         }
-        entry.updatedAt = stamp;
-        saveState();
         return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
       }
 

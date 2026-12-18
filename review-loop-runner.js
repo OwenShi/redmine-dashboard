@@ -9,10 +9,19 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { promisify } = require('util');
+const { StringDecoder } = require('string_decoder');
 const { parseWorktrees } = require('./workbench-server');
 
 const runFile = promisify(execFile);
 const DEFAULT_CLAUDE_ALLOWED_TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,TodoWrite,Skill,WebFetch,WebSearch';
+const RUNNER_PROGRESS_INTERVAL_MS = 2000;
+const RUNNER_ABORT_CHECK_MS = 5000;
+const RUNNER_PROGRESS_TAIL_LIMIT = 4000;
+const RUNNER_OUTPUT_LIMIT = 64 * 1024;
+const RUNNER_STEP_LINES_LIMIT = 120;
+const RUNNER_STEP_LINE_LIMIT = 260;
+const RUNNER_RESULT_TEXT_LIMIT = 32 * 1024;
+const RUNNER_STDERR_LIMIT = 8 * 1024;
 
 function parseEnvFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return {};
@@ -244,20 +253,20 @@ function buildRunnerCommand(job, cliBins, options = {}) {
   if (runner === 'claude') {
     if (!cliBins.claude) throw new Error('本机未找到 claude CLI，请在 .runner.env 中配置 CLAUDE_BIN');
     const mode = options.claudePermissionMode || 'dontAsk';
-    const args = ['-p', prompt, '--permission-mode', mode, '--output-format', 'text'];
+    const args = ['-p', prompt, '--permission-mode', mode, '--output-format', 'stream-json', '--verbose'];
     const allowedTools = String(
       options.claudeAllowedTools || (mode === 'dontAsk' ? DEFAULT_CLAUDE_ALLOWED_TOOLS : '')
     ).trim();
     if (mode === 'dontAsk' && allowedTools) args.push('--allowedTools', allowedTools);
     if (job.model) args.push('--model', job.model);
-    return { bin: cliBins.claude, args, runner };
+    return { bin: cliBins.claude, args, runner, outputFormat: 'stream-json' };
   }
 
   if (!cliBins.agy) throw new Error('本机未找到 agy CLI，请在 .runner.env 中配置 AGY_BIN');
   const mode = options.agyMode || 'auto';
-  const args = ['-p', prompt, '--mode', mode, '--output-format', 'text', '--print-timeout', `${timeoutSecs}s`];
+  const args = ['-p', prompt, '--mode', mode, '--output-format', 'stream-json', '--print-timeout', `${timeoutSecs}s`];
   if (job.model) args.push('--model', job.model);
-  return { bin: cliBins.agy, args, runner };
+  return { bin: cliBins.agy, args, runner, outputFormat: 'stream-json' };
 }
 
 function parseLoopResult(output, context = {}) {
@@ -654,26 +663,508 @@ async function syncWorktreeToRemote(worktreePath, sourceBranch) {
   }
 }
 
+function stripTerminalControls(value) {
+  return String(value ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+}
+
+function compactStepLine(value, max = RUNNER_STEP_LINE_LIMIT) {
+  const clean = stripTerminalControls(value).replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
+}
+
+function lastMeaningfulLine(value, max = 180) {
+  const lines = stripTerminalControls(value).split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (!lines.length) return '';
+  const tail = lines[lines.length - 1];
+  return tail.length > max ? tail.slice(0, max - 1) + '…' : tail;
+}
+
+function isCommandToolName(name) {
+  return /^(bash|run_command|execute_command|shell)$/i.test(String(name || '').trim());
+}
+
+function formatToolAction(name, input) {
+  const tool = String(name || '').trim();
+  const args = input && typeof input === 'object' ? input : {};
+  const pick = (...keys) => {
+    for (const key of keys) {
+      if (args[key] != null && String(args[key]).trim()) return String(args[key]);
+    }
+    const lowerArgs = new Map(Object.entries(args).map(([key, value]) => [key.toLowerCase(), value]));
+    for (const key of keys) {
+      const value = lowerArgs.get(key.toLowerCase());
+      if (value != null && String(value).trim()) return String(value);
+    }
+    return '';
+  };
+  const short = (value) => compactStepLine(value, 180);
+  switch (tool.toLowerCase()) {
+    case 'read':
+    case 'read_file':
+    case 'read_resource':
+    case 'view_file': {
+      const file = short(pick('file_path', 'path', 'file', 'notebook_path', 'AbsolutePath', 'TargetFile'));
+      return file ? `读取文件：${file}` : '读取文件';
+    }
+    case 'edit':
+    case 'write':
+    case 'edit_file':
+    case 'write_to_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
+    case 'multi_edit':
+    case 'multiedit':
+    case 'notebook_edit':
+    case 'notebookedit': {
+      const file = short(pick('file_path', 'path', 'file', 'notebook_path', 'AbsolutePath', 'TargetFile'));
+      return file ? `修改文件：${file}` : '修改文件';
+    }
+    case 'bash':
+    case 'run_command':
+    case 'execute_command':
+    case 'shell': {
+      const command = short(pick('command', 'cmd', 'script', 'CommandLine'));
+      return command ? `运行命令：${command}` : '运行命令';
+    }
+    case 'grep':
+    case 'grep_search': {
+      const pattern = short(pick('pattern', 'query', 'Query'));
+      return pattern ? `搜索代码：${pattern}` : '搜索代码';
+    }
+    case 'glob':
+    case 'find_by_name':
+    case 'list_dir': {
+      const pattern = short(pick('pattern', 'path', 'Path', 'Dir'));
+      return pattern ? `查找文件：${pattern}` : '查找文件';
+    }
+    case 'skill': {
+      const skill = short(pick('skill', 'name', 'command'));
+      return skill ? `加载技能：${skill}` : '加载技能';
+    }
+    case 'task': {
+      const desc = short(pick('description', 'prompt'));
+      return desc ? `委派子任务：${desc}` : '委派子任务';
+    }
+    case 'webfetch':
+    case 'read_url_content': {
+      const url = short(pick('url'));
+      return url ? `访问页面：${url}` : '访问页面';
+    }
+    case 'websearch':
+    case 'search_web': {
+      const query = short(pick('query', 'Query'));
+      return query ? `搜索资料：${query}` : '搜索资料';
+    }
+    case 'todowrite':
+    case 'manage_task':
+      return '更新任务清单';
+    default:
+      return tool ? `调用工具：${tool}` : '调用工具';
+  }
+}
+
+function createRunnerOutputProcessor() {
+  let stdoutPending = '';
+  let stderrPending = '';
+  const stdoutDecoder = new StringDecoder('utf8');
+  const stderrDecoder = new StringDecoder('utf8');
+  let structured = false;
+  let finished = false;
+  const steps = [];
+  const plainLines = [];
+  const toolNames = new Map();
+  let assistantText = '';
+  let agyTranscript = '';
+  let agyStreamText = '';
+  let agyStreamPreview = '';
+  let agyStreamKey = '';
+  let finalResultText = '';
+  let stderrText = '';
+
+  const appendBounded = (current, piece, limit) => {
+    const next = current + piece;
+    return next.length > limit ? next.slice(-limit) : next;
+  };
+
+  const pushStep = (line) => {
+    const clean = compactStepLine(line);
+    if (!clean) return;
+    if (steps[steps.length - 1] === clean) return;
+    steps.push(clean);
+    if (steps.length > RUNNER_STEP_LINES_LIMIT) steps.splice(0, steps.length - RUNNER_STEP_LINES_LIMIT);
+  };
+
+  const pushAssistantStepLines = (value) => {
+    const text = stripTerminalControls(value).trim();
+    if (!text) return;
+    const lines = text.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 4);
+    if (!lines.length) return;
+    pushStep('AI：' + compactStepLine(lines[0]));
+    for (const line of lines.slice(1)) pushStep('   ' + compactStepLine(line));
+  };
+
+  const addAssistantText = (value) => {
+    const text = stripTerminalControls(value).trim();
+    if (!text) return;
+    assistantText = appendBounded(assistantText, text + '\n', RUNNER_RESULT_TEXT_LIMIT);
+    pushAssistantStepLines(text);
+  };
+
+  const finalizeAgyStream = () => {
+    if (agyStreamText.trim()) pushAssistantStepLines(agyStreamText);
+    agyStreamText = '';
+    agyStreamPreview = '';
+    agyStreamKey = '';
+  };
+
+  const appendAgyDelta = (delta) => {
+    if (!delta) return;
+    agyStreamText = appendBounded(agyStreamText, delta, RUNNER_RESULT_TEXT_LIMIT);
+    agyTranscript = appendBounded(agyTranscript, delta, RUNNER_RESULT_TEXT_LIMIT);
+    const tailSource = agyStreamText.length > 4096 ? agyStreamText.slice(-4096) : agyStreamText;
+    const flat = stripTerminalControls(tailSource).replace(/\s+/g, ' ').trim();
+    if (!flat) {
+      agyStreamPreview = '';
+      return;
+    }
+    agyStreamPreview = 'AI：' + (flat.length > 220 ? '…' + flat.slice(-220) : flat);
+  };
+
+  const handleAgyStepUpdate = (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const stepType = String(payload.step_type || '').toLowerCase();
+    const state = String(payload.state || '').toUpperCase();
+    const stepIndex = payload.step_index != null ? String(payload.step_index) : '';
+    const conversationId = String(payload.conversation_id || '');
+    if (stepType === 'user_input') return;
+    if (stepType === 'agent_response') {
+      const delta = typeof payload.text_delta === 'string'
+        ? stripTerminalControls(payload.text_delta)
+        : extractText(payload.text_delta ?? payload.text ?? '');
+      const stepKey = `${conversationId}:${stepIndex}`;
+      if (agyStreamKey && agyStreamKey !== stepKey) finalizeAgyStream();
+      if (state === 'ACTIVE' || state === 'RUNNING' || state === 'IN_PROGRESS') {
+        agyStreamKey = stepKey;
+        appendAgyDelta(delta);
+        return;
+      }
+      if (state === 'DONE' || state === 'COMPLETED' || state === 'ERROR' || state === 'FAILED') {
+        agyStreamKey = stepKey;
+        appendAgyDelta(delta);
+        if (state === 'DONE' || state === 'COMPLETED') {
+          finalizeAgyStream();
+        } else if (agyStreamText.trim()) {
+          pushStep('! ' + compactStepLine(agyStreamText.trim()));
+          agyStreamText = '';
+          agyStreamPreview = '';
+          agyStreamKey = '';
+        }
+      }
+      return;
+    }
+    if (stepType === 'tool') {
+      if (agyStreamPreview || agyStreamKey) finalizeAgyStream();
+      const info = payload.tool_info && typeof payload.tool_info === 'object' ? payload.tool_info : {};
+      const name = String(payload.tool_name || info.name || '工具').trim() || '工具';
+      const toolKey = `agy:${conversationId}:${stepIndex}`;
+      if (state === 'ACTIVE' || state === 'RUNNING' || state === 'IN_PROGRESS') {
+        if (stepIndex !== '') toolNames.set(toolKey, name);
+        pushStep(formatToolAction(name, info.parameters || info.input || info.arguments || {}));
+        return;
+      }
+      if (state === 'DONE' || state === 'COMPLETED' || state === 'ERROR' || state === 'FAILED') {
+        const storedName = toolNames.get(toolKey) || name;
+        const outputValue = info.output ?? info.result ?? payload.output ?? info.error ?? payload.error ?? '';
+        const outputText = extractText(outputValue);
+        const errorValue = info.error || info.error_message || payload.error || payload.error_message || '';
+        const failed = state === 'ERROR' || state === 'FAILED'
+          || Boolean(info.is_error || info.error || info.error_message || payload.is_error || payload.error || payload.error_message)
+          || /Command exited with code [1-9]\d*\.?/i.test(outputText);
+        if (failed) {
+          const detailSource = String(errorValue || outputText).slice(-8000);
+          const detail = lastMeaningfulLine(detailSource, 180);
+          pushStep(`! 工具失败（${storedName}）${detail ? '：' + detail : ''}`);
+        } else if (isCommandToolName(storedName)) {
+          const detail = lastMeaningfulLine(outputText.slice(-8000), 180);
+          if (detail) pushStep(`• 命令完成：${detail}`);
+        }
+      }
+    }
+  };
+
+  const extractText = (value) => {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join('\n');
+    if (typeof value === 'object') {
+      if (typeof value.text === 'string') return value.text;
+      if (typeof value.output === 'string') return value.output;
+      if (typeof value.response === 'string') return value.response;
+      if (value.content != null) return extractText(value.content);
+    }
+    return '';
+  };
+
+  const handleBlock = (block) => {
+    if (block == null) return;
+    if (typeof block === 'string') {
+      addAssistantText(block);
+      return;
+    }
+    if (typeof block !== 'object') return;
+    const type = String(block.type || '').toLowerCase();
+    if (type === 'text' || type === 'output_text') {
+      addAssistantText(block.text ?? block.content ?? '');
+      return;
+    }
+    if (type === 'thinking' || type === 'redacted_thinking' || type === 'reasoning') return;
+    if (type === 'tool_use' || type === 'tool_call') {
+      const name = String(block.name || block.tool_name || block.tool || '').trim();
+      const id = String(block.id || block.tool_use_id || block.call_id || '');
+      if (id) toolNames.set(id, name);
+      pushStep(formatToolAction(name, block.input || block.arguments || block.args || block.params || {}));
+      return;
+    }
+    if (type === 'tool_result') {
+      const id = String(block.tool_use_id || block.id || block.call_id || '');
+      const name = toolNames.get(id) || String(block.tool_name || block.name || '工具');
+      const resultText = extractText(block.content ?? block.output ?? block.result);
+      const failed = Boolean(block.is_error || block.error);
+      if (failed) {
+        const detail = lastMeaningfulLine(String(resultText || block.error || '').slice(-8000), 180);
+        pushStep(`! 工具失败（${name}）${detail ? '：' + detail : ''}`);
+      } else if (isCommandToolName(name)) {
+        const detail = lastMeaningfulLine(String(resultText || '').slice(-8000), 180);
+        if (detail) pushStep(`• 命令完成：${detail}`);
+      }
+      return;
+    }
+    if (type === 'error') {
+      pushStep('! ' + compactStepLine(block.message || block.error || '执行异常'));
+      return;
+    }
+    if (block.content != null || block.message != null || block.text != null) {
+      handleBlocks(block.content ?? block.message ?? block.text);
+    }
+  };
+
+  const handleBlocks = (blocks) => {
+    if (Array.isArray(blocks)) {
+      for (const block of blocks) handleBlock(block);
+    } else {
+      handleBlock(blocks);
+    }
+  };
+
+  const handleObject = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (obj.event && typeof obj.event === 'object') {
+      handleObject(obj.event);
+      return;
+    }
+    const eventName = typeof obj.event === 'string' ? obj.event.trim().toLowerCase() : '';
+    if (eventName) {
+      const payload = obj[obj.event] && typeof obj[obj.event] === 'object' ? obj[obj.event] : null;
+      if (eventName === 'init') {
+        pushStep('模型会话已启动');
+        return;
+      }
+      if (eventName === 'step_update' && payload) {
+        handleAgyStepUpdate(payload);
+        return;
+      }
+      if (eventName === 'result') {
+        finalizeAgyStream();
+        const resultPayload = payload || obj;
+        const status = String(resultPayload.status || '').trim().toUpperCase();
+        const response = extractText(resultPayload.response ?? resultPayload.result ?? resultPayload.output ?? resultPayload.message ?? '');
+        if (response) finalResultText = stripTerminalControls(response).trim().slice(-RUNNER_RESULT_TEXT_LIMIT);
+        if (status && status !== 'SUCCESS' && status !== 'COMPLETED' && status !== 'OK') {
+          const detail = lastMeaningfulLine(String(resultPayload.error || resultPayload.message || response || status).slice(-4000), 200);
+          pushStep(`! 执行失败（${status}）${detail ? '：' + detail : ''}`);
+        }
+        return;
+      }
+      if (eventName === 'error' && payload) {
+        pushStep('! ' + compactStepLine(payload.message || payload.error || payload.detail || '执行异常'));
+        return;
+      }
+    }
+    const type = String(obj.type || eventName || '').toLowerCase();
+    if (type === 'system' || type === 'init') {
+      if (String(obj.subtype || '').toLowerCase() === 'init') pushStep('模型会话已启动');
+      return;
+    }
+    if (type === 'stream_event') return;
+    if (type === 'result' || type === 'final' || type === 'done') {
+      const result = extractText(obj.result ?? obj.output ?? obj.message ?? '');
+      if (result) finalResultText = result.slice(-RUNNER_RESULT_TEXT_LIMIT);
+      if (obj.is_error) pushStep('! ' + compactStepLine(obj.result || obj.error || '执行失败'));
+      return;
+    }
+    if (obj.message && typeof obj.message === 'object') {
+      if (obj.message.content != null) {
+        handleBlocks(obj.message.content);
+        return;
+      }
+      if (typeof obj.message === 'string') {
+        addAssistantText(obj.message);
+        return;
+      }
+    }
+    if (obj.content != null) {
+      handleBlocks(obj.content);
+      return;
+    }
+    if (typeof obj.message === 'string') {
+      addAssistantText(obj.message);
+      return;
+    }
+    if (typeof obj.text === 'string') {
+      addAssistantText(obj.text);
+      return;
+    }
+    if (typeof obj.delta === 'string' && (type === 'assistant' || type === 'message')) {
+      addAssistantText(obj.delta);
+      return;
+    }
+    if (obj.error != null) {
+      const error = typeof obj.error === 'string' ? obj.error : (obj.error.message || '执行异常');
+      pushStep('! ' + compactStepLine(error));
+      return;
+    }
+    if (obj.name && (obj.input || obj.arguments || obj.args)) {
+      pushStep(formatToolAction(obj.name, obj.input || obj.arguments || obj.args));
+    }
+  };
+
+  const handleStdoutLine = (rawLine) => {
+    const line = stripTerminalControls(rawLine).trim();
+    if (!line) return;
+    if (line.startsWith('{') || line.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(line);
+        structured = true;
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) handleObject(item);
+        } else {
+          handleObject(parsed);
+        }
+        return;
+      } catch {
+        // 不是完整 JSON 行，按普通文本处理
+      }
+    }
+    plainLines.push(line);
+    if (plainLines.length > 200) plainLines.splice(0, plainLines.length - 200);
+    pushStep(line);
+  };
+
+  const pushStdout = (chunk) => {
+    stdoutPending += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
+    const lines = stdoutPending.split('\n');
+    stdoutPending = lines.pop() || '';
+    for (const line of lines) handleStdoutLine(line);
+    if (stdoutPending.length > 128 * 1024) {
+      handleStdoutLine(stdoutPending);
+      stdoutPending = '';
+    }
+  };
+
+  const appendStderrLine = (rawLine) => {
+    const line = stripTerminalControls(rawLine).trim();
+    if (!line) return;
+    stderrText = appendBounded(stderrText, (stderrText ? '\n' : '') + line, RUNNER_STDERR_LIMIT);
+  };
+
+  const pushStderr = (chunk) => {
+    stderrPending += typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
+    const lines = stderrPending.split('\n');
+    stderrPending = lines.pop() || '';
+    for (const line of lines) appendStderrLine(line);
+    if (stderrPending.length > 64 * 1024) {
+      appendStderrLine(stderrPending);
+      stderrPending = '';
+    }
+  };
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    const stdoutRest = stdoutDecoder.end();
+    if (stdoutRest) stdoutPending += stdoutRest;
+    const stderrRest = stderrDecoder.end();
+    if (stderrRest) stderrPending += stderrRest;
+    if (stdoutPending) handleStdoutLine(stdoutPending);
+    stdoutPending = '';
+    if (stderrPending) appendStderrLine(stderrPending);
+    stderrPending = '';
+    finalizeAgyStream();
+  };
+
+  const getProgressTail = () => {
+    const selected = [];
+    let length = 0;
+    const lines = agyStreamPreview ? [...steps, agyStreamPreview] : steps;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (length + line.length + 1 > RUNNER_PROGRESS_TAIL_LIMIT && selected.length) break;
+      selected.unshift(line);
+      length += line.length + 1;
+    }
+    return selected.join('\n').slice(-RUNNER_PROGRESS_TAIL_LIMIT);
+  };
+
+  const getStderr = () => stderrText;
+
+  const getOutput = (exitCode = 0) => {
+    if (!structured && plainLines.length) {
+      const text = plainLines.join('\n');
+      const suffix = exitCode !== 0 && stderrText ? `\n[stderr]\n${stderrText}` : '';
+      return (text + suffix).slice(-RUNNER_OUTPUT_LIMIT);
+    }
+    const chunks = [];
+    if (steps.length) chunks.push(steps.join('\n'));
+    if (finalResultText) chunks.push(finalResultText);
+    else if (agyTranscript.trim()) chunks.push(agyTranscript.trim());
+    else if (assistantText) chunks.push(assistantText.trim());
+    if (assistantText && finalResultText && assistantText !== finalResultText
+      && assistantText.includes('MR_REVIEW_LOOP_RESULT:') && !finalResultText.includes('MR_REVIEW_LOOP_RESULT:')) {
+      chunks.push(assistantText.trim());
+    }
+    if (agyTranscript.trim() && finalResultText
+      && agyTranscript.includes('MR_REVIEW_LOOP_RESULT:') && !finalResultText.includes('MR_REVIEW_LOOP_RESULT:')) {
+      chunks.push(agyTranscript.trim());
+    }
+    if (plainLines.length) chunks.push(plainLines.join('\n'));
+    if (exitCode !== 0 && stderrText) chunks.push('[stderr]\n' + stderrText);
+    return chunks.filter(Boolean).join('\n').slice(-RUNNER_OUTPUT_LIMIT);
+  };
+
+  return { pushStdout, pushStderr, finish, getProgressTail, getOutput, getStderr };
+}
+
 function executeCommand(bin, args, { cwd, env, timeoutMs, onProgress, onStart, shouldAbort }) {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     if (typeof onStart === 'function') {
       try { onStart(child); } catch {}
     }
-    let combined = '';
+    const processor = createRunnerOutputProcessor();
     let timedOut = false;
     let cancelled = false;
     let finished = false;
     let abortStarted = false;
+    let progressTail = '';
+    let progressInFlight = false;
+    let activeProgress = null;
+    let lastAbortCheck = Date.now();
 
-    const append = (chunk) => {
-      combined += chunk.toString('utf8');
-      if (combined.length > 64 * 1024) {
-        combined = combined.slice(-64 * 1024);
-      }
-    };
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
+    child.stdout.on('data', (chunk) => processor.pushStdout(chunk));
+    child.stderr.on('data', (chunk) => processor.pushStderr(chunk));
 
     let killTimer = null;
     const abortChild = (markTimedOut) => {
@@ -689,32 +1180,50 @@ function executeCommand(bin, args, { cwd, env, timeoutMs, onProgress, onStart, s
 
     const progressTimer = setInterval(async () => {
       if (finished) return;
-      if (typeof onProgress === 'function') {
-        Promise.resolve(onProgress(combined.slice(-8000))).catch(() => {});
+      const nextTail = processor.getProgressTail();
+      if (typeof onProgress === 'function' && nextTail && nextTail !== progressTail && !progressInFlight) {
+        progressTail = nextTail;
+        progressInFlight = true;
+        activeProgress = Promise.resolve(onProgress(nextTail)).catch(() => {}).finally(() => {
+          progressInFlight = false;
+          activeProgress = null;
+        });
       }
-      if (typeof shouldAbort === 'function') {
+      if (typeof shouldAbort === 'function' && Date.now() - lastAbortCheck >= RUNNER_ABORT_CHECK_MS) {
+        lastAbortCheck = Date.now();
         try {
           if (await shouldAbort()) abortChild(false);
         } catch {}
       }
-    }, 5_000);
+    }, RUNNER_PROGRESS_INTERVAL_MS);
 
     const timeoutTimer = setTimeout(() => {
       abortChild(true);
     }, timeoutMs);
 
-    const finish = (code) => {
+    const finish = async (code) => {
       if (finished) return;
       finished = true;
       clearInterval(progressTimer);
       clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
-      resolve({ exitCode: code == null ? 1 : code, output: combined, timedOut, cancelled });
+      if (activeProgress) {
+        try { await activeProgress; } catch {}
+      }
+      processor.finish();
+      const exitCode = code == null ? 1 : code;
+      resolve({
+        exitCode,
+        output: processor.getOutput(exitCode),
+        stderr: processor.getStderr(),
+        timedOut,
+        cancelled,
+      });
     };
 
     child.on('close', finish);
     child.on('error', (err) => {
-      combined += '\n' + err.message;
+      processor.pushStderr('\n' + err.message + '\n');
       finish(1);
     });
   });
@@ -1057,9 +1566,12 @@ async function startRunner() {
       },
     });
 
-    try {
-      fs.writeFileSync(logPath, execRes.output);
-    } catch {}
+    const localLogText = [
+      execRes.output,
+      execRes.stderr && !execRes.output.includes(execRes.stderr) ? '[stderr]\n' + execRes.stderr : '',
+    ].filter(Boolean).join('\n');
+    writeJobLog(localLogText);
+    const finalLogTail = execRes.output.slice(-8000);
 
     const afterHead = await gitHeadSha(worktreePath).catch(() => beforeHead);
     const dirtyAfter = await gitDirtyStatus(worktreePath).then((out) => Boolean(out)).catch(() => false);
@@ -1088,7 +1600,7 @@ async function startRunner() {
         reason: '已在看板手动中止当前任务',
         headSha: afterHead,
         exitCode: execRes.exitCode,
-        logTail: execRes.output.slice(-8000),
+        logTail: finalLogTail,
         run: runPayload,
       });
       return;
@@ -1102,7 +1614,7 @@ async function startRunner() {
         reason: `执行超过 ${Math.round(timeoutMs / 60_000)} 分钟超时终止，日志见 ${logPath}`,
         headSha: afterHead,
         exitCode: execRes.exitCode,
-        logTail: execRes.output.slice(-8000),
+        logTail: finalLogTail,
         run: runPayload,
       });
       return;
@@ -1119,7 +1631,7 @@ async function startRunner() {
       phase: 'done',
       ...parsed,
       exitCode: execRes.exitCode,
-      logTail: execRes.output.slice(-8000),
+      logTail: finalLogTail,
       run: runPayload,
     });
   }
@@ -1185,6 +1697,7 @@ module.exports = {
   buildSingleRoundPrompt,
   buildRunnerCommand,
   parseLoopResult,
+  createRunnerOutputProcessor,
   isValidBranchName,
   worktreeTargetPath,
   prepareWorktreeForBranch,

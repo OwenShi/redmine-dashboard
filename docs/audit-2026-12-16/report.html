@@ -118,6 +118,7 @@
   <a class="sub" href="#batch18">6.14 清理 worktree：暂存改动 + 确认 + 可复制命令</a>
   <a class="sub" href="#batch19">6.15 人工评论批次修复与自动关闭</a>
   <a class="sub" href="#batch20">6.16 批次覆盖全部待处理评论</a>
+  <a class="sub" href="#batch21">6.17 状态配色、链接一致性、流式进度与默认 10 轮</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -717,6 +718,17 @@
 </ul>
 <p>验证：单测 <strong>42/42</strong>（新增混合批次 2 人工 + 3 code-ai 一次修复并统一关闭、已回复 code-ai 去重 2 个用例）。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1543</code> → scp 6 文件 → 终止旧 PID 62892，经计划任务 <code>redmine-board</code> 重启（新 PID 59148）；本机 <code>bash runner-service.sh restart</code>（新 PID 71480）。线上验证：页面构建版本 <code>b1216.20</code>，<code>reviewLoopBatchCount</code>/<code>actionableAiCount</code> 已加载；<code>/api/review-loop/state</code> 200、Runner 在线；<code>!41079</code> 为 <code>paused_human</code>（人工 2 + 可行动 AI 3，按钮计算值 5）；部署文件 SHA-256 与本机一致；未点击按钮触发真实 MR 修改。</p>
 
+<h2 id="batch21">6.17 状态配色、链接一致性、流式进度与默认 10 轮（2026-12-18，b1216.21）</h2>
+<p>针对「Testable / Resolved / Mergeable 难以区分」「标题有的能点有的不能点」「实时输出一直不变且担心长期数据量」「默认轮次改为 10」四项反馈统一落地：</p>
+<ul>
+<li><strong>状态语义色统一</strong>：<code>board.css</code> 将 <code>--st-mergeable</code> 从青绿色改为粉色，关键三态定为 <code>--st-testable #4ccce6</code>（青蓝）、<code>--st-resolved #3dd68c</code>（绿）、<code>--st-mergeable #f472b6</code>（粉）；<code>workbench.js</code> 删除通用 tone 折叠并新增 <code>issueStatusClass()</code>，工作台列表/详情/抽屉、自动收敛与看板统一直接使用看板 <code>--st-*</code> token（New / In Progress / Feedback / On Hold / Reopened 同源）。</li>
+<li><strong>标题与编号链接统一</strong>：新增 <code>workbenchEntryUrl()</code>；工作台详情与抽屉顶部的 <code>#编号</code> / <code>!编号</code>、主 <code>h3</code> 标题均可外链到 Redmine / GitLab，自动收敛详情的 MR 主标题改用 <code>webUrl</code> 外链，同时保留显式「打开 Redmine / 打开 GitLab」按钮；左栏继续整行点击用于选中，不嵌套外链；新增悬浮下划线与 <code>focus-visible</code> 样式。</li>
+<li><strong>实时输出与数据上限</strong>：Runner 的 Claude 参数改为 <code>--output-format stream-json --verbose</code>，agy 改为 <code>--output-format stream-json</code>；新增 <code>createRunnerOutputProcessor()</code> 同时兼容 Claude 与 agy 事件（含 agy 字符串 <code>event</code>、载荷在同名键下、<code>step_update</code> 的 <code>agent_response</code> / <code>tool</code> 以及 <code>result.response</code>），把读取、修改、命令与测试压缩为中文步骤，等待阶段显示「正在等待模型返回进度…」，stderr 不混入实时输出。仅摘要变化时每 2 秒上报最多 4KB 尾部，最终结果仍由 <code>parseLoopResult()</code> 解析；服务端活动日志尾部上限 4000 字节，progress 不改顶层 <code>logTail</code>，仅日志尾部变化时不更新 <code>updatedAt</code> 或重写 state；进程输出与本地状态均有上限。旧的本机历史日志文件暂不自动删除，清理策略待确认。</li>
+<li><strong>默认最多 10 轮</strong>：<code>normalizeMaxRounds</code>、<code>REVIEW_LOOP_MAX_ROUNDS</code> 与前端默认值全部改为 10；旧状态首次载入时把缺少 <code>defaults</code> 且 <code>maxRounds=5</code> 的项迁移为 10，并持久化 <code>defaults.maxRounds</code>，保证之后用户显式选择的 5 轮不被覆盖。线上 <code>defaultMaxRounds=10</code>，4 个托管项均为 <code>…/10</code>。</li>
+</ul>
+<p>验证：<code>node --check</code>（<code>review-loop-runner.js</code> / <code>review-loop-server.js</code> / <code>workbench.js</code>）与 <code>git diff --check</code> 通过；单测 <strong>46/46</strong>（新增默认 10 轮与迁移、agy 真实事件格式 / 工具失败 / UTF-8 分片、progress 不重写 state 等用例）；真实 Claude 最小调用输出 19 行事件并得到 <code>模型会话已启动 → AI：OK</code>，真实 agy 调用得到 <code>模型会话已启动 → 运行命令 → 命令完成 → AI：AGY_OK</code>。线上 177（<code>b1216.21</code>）此前浏览器核验：Testable / Resolved / Mergeable 计算色分别为 <code>rgb(76, 204, 230)</code>、<code>rgb(61, 214, 140)</code>、<code>rgb(244, 114, 182)</code>，标题与编号均可外链且左栏整行行为保留；<code>/api/review-loop/state</code> 200、Runner 在线（PID 91790、能力 agy / claude）、4 个托管项 <code>maxRounds=10</code>。</p>
+<p class="note">部署：首轮 177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1619</code> → scp 9 文件 → 终止旧 PID 59148 经计划任务 <code>redmine-board</code> 重启（PID 62596）；本机 Runner PID 85592。补齐 agy 解析后再备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1632</code> → scp <code>review-loop-runner.js / tests/review-loop.test.js</code>，远端 SHA-256 与本机一致；因 177 服务端与前端文件无新增变化未重复重启，本机 <code>bash runner-service.sh restart</code>（PID 85592 → 91790）。</p>
+
 <h2 id="appendix">附录：实测数据</h2>
 <table>
 <thead><tr><th>指标</th><th>实测值</th><th>参考 / 结论</th></tr></thead>
@@ -738,7 +750,7 @@
 </table>
 <p class="note">截图原件位于 <code>docs/audit-2026-12-16/assets/</code>。样式普查原始 JSON：<code>/tmp/devflow-audit/census.json</code>（临时目录，未入库）。</p>
 
-<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；6.6–6.8 节已部署到 172.16.3.177（b1216.10 → b1216.12）</footer>
+<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；最新已部署至 172.16.3.177（b1216.21，见 6.17 节）</footer>
 </main>
 </div>
 </body>

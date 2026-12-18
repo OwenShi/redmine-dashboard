@@ -576,22 +576,29 @@ function createReviewLoopApi(deps = {}) {
     };
   }
 
-  function humanTargetsFromStats(stats) {
-    return (stats.humanItems || []).map((item) => ({
-      discussionId: item.discussionId,
-      rootNoteId: item.id,
-      lastNoteId: item.lastNoteId,
-      author: item.author,
-      rootBodyHash: item.rootBodyHash,
-      threadHash: item.threadHash,
-      threadNotes: item.threadNotes,
-      excerpt: item.excerpt,
-    })).filter((item) => item.discussionId && item.threadHash);
+  function batchTargetsFromStats(stats) {
+    const seen = new Set();
+    return [...(stats.humanItems || []), ...(stats.actionableAiItems || [])]
+      .filter((item) => {
+        if (!item?.discussionId || !item.threadHash || seen.has(item.discussionId)) return false;
+        seen.add(item.discussionId);
+        return true;
+      })
+      .map((item) => ({
+        discussionId: item.discussionId,
+        rootNoteId: item.id,
+        lastNoteId: item.lastNoteId,
+        author: item.author,
+        rootBodyHash: item.rootBodyHash,
+        threadHash: item.threadHash,
+        threadNotes: item.threadNotes,
+        excerpt: item.excerpt,
+      }));
   }
 
   function validateHumanBatchThreads(batch, discussionsRaw, currentUserId, { allowNewReplies = false } = {}) {
     const items = Array.isArray(batch?.items) ? batch.items : [];
-    if (!items.length) return { ok: false, reason: '人工评论批次为空' };
+    if (!items.length) return { ok: false, reason: '未解决评论批次为空' };
     const currentStats = analyzeDiscussions(Array.isArray(discussionsRaw) ? discussionsRaw : [], currentUserId, aiUser);
     const unresolvedByDiscussion = new Map(
       [...currentStats.humanItems, ...currentStats.aiItems].map((item) => [item.discussionId, item])
@@ -813,7 +820,7 @@ function createReviewLoopApi(deps = {}) {
         entry.humanBatch = null;
       } else if (!batch.afterHeadSha || headSha !== batch.afterHeadSha) {
         entry.humanBatch = null;
-        entry.lastError = `人工评论批次推送后的提交已变化（当前 ${headSha.slice(0, 7)}），自动关闭已取消，请重新确认`;
+        entry.lastError = `评论批次推送后的提交已变化（当前 ${headSha.slice(0, 7)}），自动关闭已取消，请重新确认`;
       } else {
         const reviewReady = !entry.draft && !mergeConflict && Boolean(matchedPipeline)
           && !coreFailedJob && !otherFailedJob && !pipelineFailedOther && !aiReviewFailed && !aiReviewSkipped
@@ -822,10 +829,10 @@ function createReviewLoopApi(deps = {}) {
           const check = validateHumanBatchThreads(batch, discussions, userId, { allowNewReplies: true });
           if (!check.ok) {
             entry.humanBatch = null;
-            entry.lastError = `本轮人工评论批次未能自动关闭：${check.reason}`;
+            entry.lastError = `本轮未解决评论批次未能自动关闭：${check.reason}`;
           } else if (typeof gitlabPut !== 'function') {
             entry.humanBatch = null;
-            entry.lastError = '当前服务未配置 GitLab 写权限，无法自动关闭人工评论批次';
+            entry.lastError = '当前服务未配置 GitLab 写权限，无法自动关闭评论批次';
           } else {
             try {
               const resolvedIds = [];
@@ -854,10 +861,10 @@ function createReviewLoopApi(deps = {}) {
               }
               stats = analyzeDiscussions(discussions, userId, aiUser);
               if (stats.totalCount === 0) mr.blocking_discussions_resolved = true;
-              batchAutoCloseNote = resolvedIds.length ? `复审通过，已自动关闭本批 ${resolvedIds.length} 条人工评论` : '';
+              batchAutoCloseNote = resolvedIds.length ? `复审通过，已自动关闭本批 ${resolvedIds.length} 条评论` : '';
             } catch (err) {
               entry.humanBatch = null;
-              entry.lastError = `自动关闭人工评论批次失败：${err.message}`;
+              entry.lastError = `自动关闭评论批次失败：${err.message}`;
             }
           }
         }
@@ -959,7 +966,7 @@ function createReviewLoopApi(deps = {}) {
         severity: 'danger',
         title: `存在 ${stats.humanItems.length} 条人类 Reviewer 未解决评论${humanAuthors.length ? `（${humanAuthors.map((a) => '@' + a).join('、')}）` : ''}`,
         url: entry.webUrl || '',
-        hint: humanBatch ? '已请求 AI 修复当前人工评论批次；执行后仍需等待复审闭环' : '需人工回复或解决人类评论后，AI 才会继续自动处理',
+        hint: humanBatch ? '已请求 AI 修复当前未解决评论批次；执行后仍需等待复审闭环' : '需人工回复或解决人类评论后，AI 才会继续自动处理',
       });
     }
     entry.blockers = blockers;
@@ -1048,7 +1055,35 @@ function createReviewLoopApi(deps = {}) {
       if (!entry.humanBatch.afterHeadSha || headSha === entry.humanBatch.afterHeadSha) {
         entry.status = 'waiting_review';
         entry.pendingJob = null;
-        entry.lastReason = batchAutoCloseNote || '人工评论批次已推送，等待 web-ai-review 复审后自动关闭';
+        entry.lastReason = batchAutoCloseNote || '评论批次已推送，等待 web-ai-review 复审后自动关闭';
+        entry.updatedAt = stamp;
+        saveState();
+        return entry;
+      }
+    }
+
+    if (fixHumanComments) {
+      const snapshot = analyzeDiscussions(discussions, userId, aiUser);
+      const targets = batchTargetsFromStats(snapshot);
+      if (targets.length) {
+        const jobId = 'job-' + crypto.randomUUID().slice(0, 12);
+        const runner = normalizeRunner(entry.runner, defaultRunner);
+        const job = buildPendingJob(entry, {
+          jobId,
+          headSha,
+          stamp,
+          runner,
+          round: entry.round + 1,
+          maxRounds: entry.maxRounds,
+          aiCount: snapshot.actionableAiItems.length,
+          humanBatch: true,
+          targetDiscussions: targets,
+        });
+        const batch = humanBatchFromJob(job, 'queued');
+        entry.status = 'queued';
+        entry.pendingJob = job;
+        entry.humanBatch = batch;
+        entry.lastReason = `已提交未解决评论批次（${targets.length} 条），等待 Runner 修复并复审后自动关闭`;
         entry.updatedAt = stamp;
         saveState();
         return entry;
@@ -1066,51 +1101,9 @@ function createReviewLoopApi(deps = {}) {
     }
 
     if (stats.humanItems.length > 0) {
-      if (fixHumanComments) {
-        const snapshot = analyzeDiscussions(discussions, userId, aiUser);
-        const targets = humanTargetsFromStats(snapshot);
-        if (!targets.length) {
-          entry.status = 'paused_human';
-          entry.pendingJob = null;
-          entry.lastReason = '当前没有可提交的人工评论';
-          entry.updatedAt = stamp;
-          saveState();
-          return entry;
-        }
-        const jobId = 'job-' + crypto.randomUUID().slice(0, 12);
-        const runner = normalizeRunner(entry.runner, defaultRunner);
-        const job = buildPendingJob(entry, {
-          jobId,
-          headSha,
-          stamp,
-          runner,
-          round: entry.round + 1,
-          maxRounds: entry.maxRounds,
-          aiCount: 0,
-          humanBatch: true,
-          targetDiscussions: targets,
-        });
-        const batch = humanBatchFromJob(job, 'queued');
-        entry.status = 'queued';
-        entry.pendingJob = job;
-        entry.humanBatch = batch;
-        entry.lastReason = `已提交人工评论批次（${targets.length} 条），等待 Runner 修复并复审后自动关闭`;
-        entry.updatedAt = stamp;
-        saveState();
-        return entry;
-      }
       entry.status = 'paused_human';
       entry.pendingJob = null;
       entry.lastReason = entry.lastError || blockers.map((b) => b.title).join('；');
-      entry.updatedAt = stamp;
-      saveState();
-      return entry;
-    }
-
-    if (fixHumanComments) {
-      entry.status = 'paused_human';
-      entry.pendingJob = null;
-      entry.lastReason = '当前没有需要修复的人工评论';
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -1400,7 +1393,7 @@ function createReviewLoopApi(deps = {}) {
         return sendJson(res, 409, { error: '该 MR 正在执行任务，请稍后再试' });
       }
       if (entry.status !== 'paused_human') {
-        return sendJson(res, 409, { error: '当前没有需要修复的人工评论批次' });
+        return sendJson(res, 409, { error: '当前没有可修复的未解决评论批次' });
       }
       try {
         await evaluateManagedMr(entry, { fixHumanComments: true });
@@ -1412,7 +1405,7 @@ function createReviewLoopApi(deps = {}) {
       }
       if (!entry.pendingJob?.humanBatch || entry.status !== 'queued') {
         return sendJson(res, 409, {
-          error: entry.lastReason || '当前没有可提交的人工评论批次',
+          error: entry.lastReason || '当前没有可提交的评论批次',
           item: sanitizeItem(entry),
           state: buildPublicState(access),
         });
@@ -1752,13 +1745,13 @@ function createReviewLoopApi(deps = {}) {
             currentGitLabUserId(),
           ]);
         } catch (err) {
-          return sendJson(res, 502, { error: `校验人工评论批次失败：${err.message}` });
+          return sendJson(res, 502, { error: `校验评论批次失败：${err.message}` });
         }
         const currentHead = currentMr?.diff_refs?.head_sha || currentMr?.sha || '';
         const batch = sanitizeHumanBatch(target.humanBatch);
         let reason = '';
         let nextStatus = 'paused_human';
-        if (!batch || batch.jobId !== job.jobId) reason = '人工评论批次记录已失效';
+        if (!batch || batch.jobId !== job.jobId) reason = '评论批次记录已失效';
         else if (!currentMr || currentMr.state !== 'opened') {
           reason = 'MR 已关闭';
           nextStatus = 'closed';
@@ -1782,8 +1775,8 @@ function createReviewLoopApi(deps = {}) {
           target.status = nextStatus;
           if (nextStatus === 'closed') target.enabled = false;
           target.lastReason = nextStatus === 'closed'
-            ? 'MR 已关闭，已取消人工评论批次并停止托管'
-            : `当前人工评论批次已取消（${reason}），请重新确认后点击修复`;
+            ? 'MR 已关闭，已取消评论批次并停止托管'
+            : `当前评论批次已取消（${reason}），请重新确认后点击修复`;
           target.updatedAt = stamp;
           saveState();
           return sendJson(res, 200, { job: null });
@@ -1883,10 +1876,10 @@ function createReviewLoopApi(deps = {}) {
               afterHeadSha: pushedHead,
               pushedAt: stamp,
             });
-            entry.lastReason = reason || `人工评论批次已推送（${pushedHead.slice(0, 7)}），等待 web-ai-review 复审后自动关闭`;
+            entry.lastReason = reason || `评论批次已推送（${pushedHead.slice(0, 7)}），等待 web-ai-review 复审后自动关闭`;
           } else {
             entry.humanBatch = null;
-            entry.lastReason = reason || '人工评论批次已推送，但未取得有效的新提交 SHA，请人工确认讨论状态';
+            entry.lastReason = reason || '评论批次已推送，但未取得有效的新提交 SHA，请人工确认讨论状态';
           }
         } else {
           entry.lastReason = reason || `第 ${entry.round}/${entry.maxRounds} 轮已推送并回复，等待下轮 CI 复核`;
@@ -1894,7 +1887,7 @@ function createReviewLoopApi(deps = {}) {
       } else if (resultStatus === 'converged') {
         if (humanBatchJob) {
           entry.status = 'paused_human';
-          entry.lastReason = 'Runner 返回了 converged，但人工评论批次需经修复推送与新提交 web-ai-review 复审后由服务端关闭讨论，请确认当前状态后重试';
+          entry.lastReason = 'Runner 返回了 converged，但评论批次需经修复推送与新提交 web-ai-review 复审后由服务端关闭讨论，请确认当前状态后重试';
         } else {
           entry.status = 'converged';
           entry.lastReason = reason || '未解决讨论已清零，AI Review 已收敛';

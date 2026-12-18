@@ -506,11 +506,153 @@ test('人工评论批次修复：按钮提交当前批次，复审成功后只�
     assert.equal(state.body.items['23!40907'].status, 'converged');
     assert.equal(state.body.items['23!40907'].humanBatch, null);
     assert.equal(state.body.items['23!40907'].humanCount, 0);
-    assert.match(state.body.items['23!40907'].lastReason, /自动关闭本批 2 条人工评论/);
+    assert.match(state.body.items['23!40907'].lastReason, /自动关闭本批 2 条评论/);
     assert.deepEqual(putCalls.map((item) => item.endpoint), [
       '/projects/23/merge_requests/40907/discussions/disc-human-1?resolved=true',
       '/projects/23/merge_requests/40907/discussions/disc-human-2?resolved=true',
     ]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('未解决评论批次一次纳入人工与尚未回复的 code-ai 评论并统一自动关闭', async () => {
+  const putCalls = [];
+  const h = createHarness({
+    discussions: [
+      {
+        id: 'disc-human-1',
+        notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'weibt' }, body: '人工评论一' }],
+      },
+      {
+        id: 'disc-human-2',
+        notes: [{ id: 202, system: false, resolvable: true, resolved: false, author: { id: 98, username: 'zhixin' }, body: '人工评论二' }],
+      },
+      {
+        id: 'disc-ai-1',
+        notes: [{ id: 301, system: false, resolvable: true, resolved: false, author: { id: 606, username: 'code-ai' }, body: '**🟢 [规范] AI 评论一**\n\n**Desc**: demo' }],
+      },
+      {
+        id: 'disc-ai-2',
+        notes: [{ id: 302, system: false, resolvable: true, resolved: false, author: { id: 606, username: 'code-ai' }, body: '**🟡 [边界] AI 评论二**\n\n**Desc**: demo' }],
+      },
+      {
+        id: 'disc-ai-3',
+        notes: [{ id: 303, system: false, resolvable: true, resolved: false, author: { id: 606, username: 'code-ai' }, body: '**🟡 [边界] AI 评论三**\n\n**Desc**: demo' }],
+      },
+    ],
+    gitlabPut: async (endpoint, body) => {
+      putCalls.push({ endpoint, body });
+      const id = decodeURIComponent(endpoint.match(/\/discussions\/([^?]+)\?resolved=true$/)[1]);
+      const disc = h.mockState.discussions.find((item) => item.id === id);
+      for (const note of disc?.notes || []) if (note.resolvable) note.resolved = true;
+      h.mockState.mr.blocking_discussions_resolved = h.mockState.discussions.every((item) =>
+        item.notes.every((note) => !note.resolvable || note.resolved));
+      return { resolved: true };
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.mr.blocking_discussions_resolved = false;
+    const watched = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(watched.body.item.status, 'paused_human');
+    assert.equal(watched.body.item.humanCount, 2);
+    assert.equal(watched.body.item.aiCount, 3);
+    assert.equal(watched.body.item.actionableAiCount, 3);
+
+    const started = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/human-batch/fix',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(started.statusCode, 200);
+    assert.equal(started.body.item.status, 'queued');
+    assert.deepEqual(started.body.item.pendingJob.targetDiscussions, [
+      'disc-human-1',
+      'disc-human-2',
+      'disc-ai-1',
+      'disc-ai-2',
+      'disc-ai-3',
+    ]);
+    assert.equal(started.body.item.pendingJob.aiCount, 3);
+
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.equal(claimed.statusCode, 200);
+    assert.deepEqual(claimed.body.job.targetDiscussions.map((item) => item.discussionId), [
+      'disc-human-1', 'disc-human-2', 'disc-ai-1', 'disc-ai-2', 'disc-ai-3',
+    ]);
+    const prompt = buildSingleRoundPrompt(claimed.body.job);
+    assert.match(prompt, /本批未解决评论数：5/);
+    assert.match(prompt, /disc-ai-1/);
+    assert.match(prompt, /author=@code-ai/);
+    assert.match(prompt, /disc-human-1/);
+
+    const jobId = claimed.body.job.jobId;
+    for (const [index, disc] of h.mockState.discussions.entries()) {
+      disc.notes.push({
+        id: 400 + index,
+        system: false,
+        resolvable: true,
+        resolved: false,
+        author: { id: 10, username: 'wenjun' },
+        body: '已按编号修复并推送',
+      });
+    }
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId, phase: 'done', status: 'pushed', reason: '已一次修复全部未解决评论', newHeadSha: 'sha-3333333' },
+    });
+    h.mockState.mr.diff_refs.head_sha = 'sha-3333333';
+    h.mockState.pipelines = [{ id: 9003, sha: 'sha-3333333', status: 'success' }];
+    await h.api.pollEnabledItems();
+    const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'converged');
+    assert.equal(state.body.items['23!40907'].humanBatch, null);
+    assert.equal(state.body.items['23!40907'].pendingJob, null);
+    assert.equal(putCalls.length, 5);
+    assert.deepEqual(putCalls.map((item) => decodeURIComponent(item.endpoint.match(/\/discussions\/([^?]+)/)[1])).sort(), [
+      'disc-ai-1', 'disc-ai-2', 'disc-ai-3', 'disc-human-1', 'disc-human-2',
+    ]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('未解决评论批次不重复纳入已有当前账号回复的 code-ai 线程', async () => {
+  const h = createHarness({
+    discussions: [
+      {
+        id: 'disc-human-1',
+        notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'weibt' }, body: '人工评论' }],
+      },
+      {
+        id: 'disc-ai-replied',
+        notes: [
+          { id: 301, system: false, resolvable: true, resolved: false, author: { id: 606, username: 'code-ai' }, body: '**🟢 [规范] AI 评论**\n\n**Desc**: demo' },
+          { id: 302, system: false, resolvable: true, resolved: false, author: { id: 10, username: 'wenjun' }, body: '已修复并回复' },
+        ],
+      },
+    ],
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.mr.blocking_discussions_resolved = false;
+    const watched = await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+    assert.equal(watched.body.item.status, 'paused_human');
+    assert.equal(watched.body.item.aiCount, 1);
+    assert.equal(watched.body.item.actionableAiCount, 0);
+    const started = await h.call({ method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth, body: { key: '23!40907' } });
+    assert.equal(started.statusCode, 200);
+    assert.deepEqual(started.body.item.pendingJob.targetDiscussions, ['disc-human-1']);
+    assert.equal(started.body.item.pendingJob.aiCount, 0);
   } finally {
     h.cleanup();
   }

@@ -117,6 +117,7 @@
   <a class="sub" href="#batch17">6.13 修复标题闪烁（先英文再中文）</a>
   <a class="sub" href="#batch18">6.14 清理 worktree：暂存改动 + 确认 + 可复制命令</a>
   <a class="sub" href="#batch19">6.15 人工评论批次修复与自动关闭</a>
+  <a class="sub" href="#batch20">6.16 批次覆盖全部待处理评论</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -706,6 +707,15 @@
 <li><strong>前端</strong>：<code>paused_human</code> 主按钮显示「修复这 N 条评论」，调用新接口并同步状态，批次存在时保持轮询。</li>
 </ul>
 <p>验证：单测 <strong>40/40</strong>（新增人工批次修复/自动关闭、排队变化拒绝派单、复审后新人工回复阻止关闭、仅关闭目标批次、converged 拦截 5 个用例）；<code>node --check</code>、<code>git diff --check</code> 通过。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1443</code> → scp <code>index.html / workbench.js / review-loop-server.js / review-loop-runner.js / README.md / tests/review-loop.test.js</code> → 终止旧监听 PID 58244，经计划任务 <code>redmine-board</code> 重启（新 PID 62892）；本机 <code>bash runner-service.sh restart</code>（新 PID 53167）。线上验证：页面构建版本 <code>b1216.19</code>，按钮代码与新接口已加载；<code>/api/review-loop/state</code> 200，Runner 在线；新接口错 token 返回 401、不存在 key 返回 404；<code>!41079</code> 保持 <code>paused_human</code>（人类 2 条、AI 3 条），未自动点击触发真实 MR 修改。</p>
+
+<h2 id="batch20">6.16 评论批次覆盖全部待处理评论（2026-12-18，b1216.20）</h2>
+<p>复查 <code>!41079</code> 时确认：除 <code>weibt</code> 的 2 条人工评论外，还有 3 条尚未回复的 <code>code-ai</code> 未解决评论。原实现只把人工评论打包，会把 3 条 <code>code-ai</code> 拖到下一轮，多一次提交与 CI 复审。调整为一次性处理当前全部需要行动的未解决评论。</p>
+<ul>
+<li><strong>目标选取</strong>：<code>batchTargetsFromStats</code> 合并 <code>humanItems</code> 与 <code>actionableAiItems</code>，按 discussionId 去重；已被当前账号回复、等待复审的 <code>code-ai</code> 线程不重复纳入。</li>
+<li><strong>按钮与提示词</strong>：主按钮数量改为 <code>humanCount + actionableAiCount</code>，提示词分别列出人工与 <code>code-ai</code> 目标及 author，并注明仅处理本批 discussionId。</li>
+<li><strong>自动关闭</strong>：新提交 <code>web-ai-review</code> 与核心 CI 成功后，校验并自动 resolve 本批全部目标 discussion，避免剩余 <code>code-ai</code> 再占用下一轮。</li>
+</ul>
+<p>验证：单测 <strong>42/42</strong>（新增混合批次 2 人工 + 3 code-ai 一次修复并统一关闭、已回复 code-ai 去重 2 个用例）。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1543</code> → scp 6 文件 → 终止旧 PID 62892，经计划任务 <code>redmine-board</code> 重启（新 PID 59148）；本机 <code>bash runner-service.sh restart</code>（新 PID 71480）。线上验证：页面构建版本 <code>b1216.20</code>，<code>reviewLoopBatchCount</code>/<code>actionableAiCount</code> 已加载；<code>/api/review-loop/state</code> 200、Runner 在线；<code>!41079</code> 为 <code>paused_human</code>（人工 2 + 可行动 AI 3，按钮计算值 5）；部署文件 SHA-256 与本机一致；未点击按钮触发真实 MR 修改。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

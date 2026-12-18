@@ -1323,7 +1323,7 @@ function workbench() {
           return make('attention', '需要处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
         }
         case 'paused_human':
-          return make('danger', '需要处理', '存在人类评论', '可点按钮让 AI 修复当前批次，复审通过后自动关闭');
+          return make('danger', '需要处理', '存在人类评论', '可点按钮让 AI 修复当前全部待处理评论，复审通过后自动关闭');
         case 'paused_no_worktree':
           return make('attention', '需要处理', '本机缺少 worktree', '准备 worktree 后继续');
         case 'paused_stale_worktree':
@@ -1358,15 +1358,17 @@ function workbench() {
         }
       }
     },
-    reviewLoopHumanCount(item) {
-      return Math.max(0, Number(item?.diagnostics?.discussions?.humanCount ?? item?.humanCount ?? 0) || 0);
+    reviewLoopBatchCount(item) {
+      const human = Math.max(0, Number(item?.diagnostics?.discussions?.humanCount ?? item?.humanCount ?? 0) || 0);
+      const ai = Math.max(0, Number(item?.diagnostics?.discussions?.actionableAiCount ?? item?.actionableAiCount ?? 0) || 0);
+      return human + ai;
     },
     reviewLoopPrimaryLabel(item) {
       if (!item) return '';
       if (this.reviewLoopNeedsWorktreeSync(item)) return item.worktreeSyncRequest ? '同步 worktree…' : '同步 worktree 并继续';
       if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
       if (item.status === 'paused_human') {
-        const count = this.reviewLoopHumanCount(item);
+        const count = this.reviewLoopBatchCount(item);
         return count > 0 ? `修复这 ${count} 条评论` : '';
       }
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
@@ -1901,7 +1903,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice(data.item?.lastReason || '已提交人工评论批次，等待 Runner 修复');
+        this.setWorkbenchNotice(data.item?.lastReason || '已提交未解决评论批次，等待 Runner 修复');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {

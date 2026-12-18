@@ -1124,6 +1124,7 @@ function workbench() {
       if (!res.ok) {
         const err = new Error(data.error || 'HTTP ' + res.status);
         err.status = res.status;
+        err.data = data;
         throw err;
       }
       if (method === 'GET') {
@@ -1164,7 +1165,7 @@ function workbench() {
       clearTimeout(this._reviewLoopTimer);
       const pageOpen = this.tab === 'loop';
       const active = Object.values(this.wb.reviewLoop.items || {})
-        .some((item) => item.enabled && (REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status) || Boolean(item.worktreeRequest) || Boolean(item.worktreeSyncRequest) || Boolean(item.worktreeCleanRequest)));
+        .some((item) => item.enabled && (REVIEW_LOOP_POLL_ACTIVE_STATUSES.has(item.status) || Boolean(item.humanBatch) || Boolean(item.worktreeRequest) || Boolean(item.worktreeSyncRequest) || Boolean(item.worktreeCleanRequest)));
       if (!pageOpen && !active) return;
       const delay = failed ? 15_000 : (pageOpen ? 5_000 : 20_000);
       this._reviewLoopTimer = setTimeout(() => {
@@ -1322,7 +1323,7 @@ function workbench() {
           return make('attention', '需要处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
         }
         case 'paused_human':
-          return make('danger', '需要处理', '存在人类评论', '自动修改已停止，等待人工处理');
+          return make('danger', '需要处理', '存在人类评论', '可点按钮让 AI 修复当前批次，复审通过后自动关闭');
         case 'paused_no_worktree':
           return make('attention', '需要处理', '本机缺少 worktree', '准备 worktree 后继续');
         case 'paused_stale_worktree':
@@ -1357,10 +1358,17 @@ function workbench() {
         }
       }
     },
+    reviewLoopHumanCount(item) {
+      return Math.max(0, Number(item?.diagnostics?.discussions?.humanCount ?? item?.humanCount ?? 0) || 0);
+    },
     reviewLoopPrimaryLabel(item) {
       if (!item) return '';
       if (this.reviewLoopNeedsWorktreeSync(item)) return item.worktreeSyncRequest ? '同步 worktree…' : '同步 worktree 并继续';
       if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
+      if (item.status === 'paused_human') {
+        const count = this.reviewLoopHumanCount(item);
+        return count > 0 ? `修复这 ${count} 条评论` : '';
+      }
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
       if (item.status === 'disabled') return '恢复托管';
       if (item.status === 'paused_dirty_worktree') return item.worktreeCleanRequest ? '清理并重试…' : '暂存改动并重试';
@@ -1373,6 +1381,7 @@ function workbench() {
       const key = item.key || '';
       if (this.reviewLoopNeedsWorktreeSync(item)) return this.syncReviewLoopWorktree(key);
       if (this.reviewLoopNeedsWorktree(item)) return this.prepareReviewLoopWorktree(key);
+      if (item.status === 'paused_human') return this.fixReviewLoopHumanBatch(key);
       if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
       if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
       if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
@@ -1621,6 +1630,10 @@ function workbench() {
     },
     handleReviewLoopWriteError(key, err) {
       const rl = this.wb.reviewLoop;
+      if (err.data?.state) {
+        this.applyReviewLoopState(err.data.state);
+        this.scheduleReviewLoopRefresh();
+      }
       if (key) rl.itemErrors[key] = err.message;
       this.setWorkbenchNotice('操作失败：' + err.message);
       if (err.status === 401 || /Token|鉴权/i.test(err.message)) {
@@ -1869,6 +1882,26 @@ function workbench() {
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(data.item?.lastReason || '已刷新托管状态');
+      } catch (err) {
+        this.handleReviewLoopWriteError(key, err);
+      } finally {
+        this.setReviewLoopBusy(key, false);
+      }
+    },
+    async fixReviewLoopHumanBatch(key) {
+      if (!key) return;
+      const rl = this.wb.reviewLoop;
+      if (rl.busy[key]) return;
+      delete rl.itemErrors[key];
+      this.setReviewLoopBusy(key, true);
+      try {
+        const data = await this.reviewLoopApi('/api/review-loop/human-batch/fix', {
+          method: 'POST',
+          body: { key },
+        });
+        this.applyReviewLoopState(data.state);
+        this.scheduleReviewLoopRefresh();
+        this.setWorkbenchNotice(data.item?.lastReason || '已提交人工评论批次，等待 Runner 修复');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {

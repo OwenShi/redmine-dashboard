@@ -12,6 +12,7 @@ const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-serv
 const { createReviewLoopApi, extractIssueIds } = require('../review-loop-server');
 const {
   parseLoopResult,
+  buildSingleRoundPrompt,
   buildRunnerCommand,
   detectCli,
   parseAgyModelsOutput,
@@ -389,6 +390,289 @@ test('web-ai-review 结束但 code-ai 讨论未关闭：进入待确认状态并
       body: { key: '23!40907' },
     });
     assert.equal(rejected.statusCode, 400);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('人工评论批次修复：按钮提交当前批次，复审成功后只自动关闭目标讨论', async () => {
+  const putCalls = [];
+  const h = createHarness({
+    gitlabPut: async (endpoint, body) => {
+      putCalls.push({ endpoint, body });
+      const id = decodeURIComponent(endpoint.match(/\/discussions\/([^?]+)\?resolved=true$/)[1]);
+      const disc = h.mockState.discussions.find((item) => item.id === id);
+      if (!disc) throw new Error('unknown discussion ' + id);
+      for (const note of disc.notes) {
+        if (note.resolvable) note.resolved = true;
+      }
+      h.mockState.mr.blocking_discussions_resolved = h.mockState.discussions.every((item) =>
+        item.notes.every((note) => !note.resolvable || note.resolved));
+      return { resolved: true };
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [
+      {
+        id: 'disc-human-1',
+        notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+      },
+      {
+        id: 'disc-human-2',
+        notes: [{ id: 202, system: false, resolvable: true, resolved: false, author: { id: 98, username: 'weibt' }, body: '这里缺少边界判断' }],
+      },
+    ];
+    h.mockState.mr.blocking_discussions_resolved = false;
+
+    const watched = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/watch',
+      headers: auth,
+      body: { projectId: 23, iid: 40907, enabled: true },
+    });
+    assert.equal(watched.body.item.status, 'paused_human');
+    assert.equal(watched.body.item.humanCount, 2);
+
+    const started = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/human-batch/fix',
+      headers: auth,
+      body: { key: '23!40907' },
+    });
+    assert.equal(started.statusCode, 200);
+    assert.equal(started.body.item.status, 'queued');
+    assert.equal(started.body.item.pendingJob.humanBatch, true);
+    assert.deepEqual(started.body.item.pendingJob.targetDiscussions, ['disc-human-1', 'disc-human-2']);
+    assert.equal(started.body.item.humanBatch.stage, 'queued');
+    assert.equal(started.body.item.humanBatch.count, 2);
+    assert.equal(JSON.stringify(started.body.item.humanBatch).includes('threadNotes'), false);
+    assert.equal(JSON.stringify(started.body.item.humanBatch).includes('Hash'), false);
+
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.equal(claimed.statusCode, 200);
+    assert.equal(claimed.body.job.humanBatch, true);
+    assert.deepEqual(claimed.body.job.targetDiscussions.map((item) => item.discussionId), ['disc-human-1', 'disc-human-2']);
+    assert.equal(Array.isArray(claimed.body.job.targetDiscussions[0].threadNotes), true);
+    const prompt = buildSingleRoundPrompt(claimed.body.job);
+    assert.match(prompt, /disc-human-1/);
+    assert.match(prompt, /disc-human-2/);
+    assert.match(prompt, /只允许处理上面列出的 discussionId/);
+    assert.match(prompt, /服务端会在下一轮 web-ai-review 成功后自动关闭/);
+    assert.match(prompt, /本任务约束优先于技能中/);
+    assert.match(buildSingleRoundPrompt({ ...claimed.body.job, humanBatch: false, targetDiscussions: [] }), /仅允许处理 code-ai/);
+    const jobId = claimed.body.job.jobId;
+    const runningState = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal('targetDiscussions' in runningState.body.items['23!40907'].activeRun, false);
+    assert.equal(JSON.stringify(runningState.body.items['23!40907']).includes('threadNotes'), false);
+    for (const [index, disc] of h.mockState.discussions.entries()) {
+      disc.notes.push({
+        id: 300 + index,
+        system: false,
+        resolvable: true,
+        resolved: false,
+        author: { id: 10, username: 'wenjun' },
+        body: '已修复并推送',
+      });
+    }
+
+    const reported = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId, phase: 'done', status: 'pushed', reason: '已修复人工评论批次', newHeadSha: 'sha-2222222' },
+    });
+    assert.equal(reported.statusCode, 200);
+    assert.equal(reported.body.item.status, 'watching');
+    assert.equal(reported.body.item.humanBatch.stage, 'waiting_review');
+    assert.equal(reported.body.item.humanBatch.afterHeadSha, 'sha-2222222');
+
+    h.mockState.mr.diff_refs.head_sha = 'sha-2222222';
+    h.mockState.pipelines = [{ id: 9002, sha: 'sha-2222222', status: 'success' }];
+    h.mockState.jobs = [
+      { id: 11, name: 'check-html', status: 'success' },
+      { id: 12, name: 'build-html', status: 'success' },
+      { id: 13, name: 'web-ai-review', status: 'running' },
+    ];
+    await h.api.pollEnabledItems();
+    let state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'waiting_ci');
+    assert.equal(state.body.items['23!40907'].humanBatch.stage, 'waiting_review');
+    assert.equal(putCalls.length, 0);
+
+    h.mockState.jobs[2] = { id: 13, name: 'web-ai-review', status: 'success', artifacts_file: { filename: 'artifacts.zip' } };
+    await h.api.pollEnabledItems();
+    state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'converged');
+    assert.equal(state.body.items['23!40907'].humanBatch, null);
+    assert.equal(state.body.items['23!40907'].humanCount, 0);
+    assert.match(state.body.items['23!40907'].lastReason, /自动关闭本批 2 条人工评论/);
+    assert.deepEqual(putCalls.map((item) => item.endpoint), [
+      '/projects/23/merge_requests/40907/discussions/disc-human-1?resolved=true',
+      '/projects/23/merge_requests/40907/discussions/disc-human-2?resolved=true',
+    ]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('人工评论批次在排队期间发生变化时拒绝派单，避免处理旧快照', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [{
+      id: 'disc-human-1',
+      notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+    }];
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+    const started = await h.call({ method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth, body: { key: '23!40907' } });
+    assert.equal(started.body.item.status, 'queued');
+
+    h.mockState.discussions[0].notes.push({
+      id: 203,
+      system: false,
+      resolvable: true,
+      resolved: false,
+      author: { id: 98, username: 'weibt' },
+      body: '补充：这里还有另一个边界',
+    });
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.equal(claimed.statusCode, 200);
+    assert.equal(claimed.body.job, null);
+    const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(state.body.items['23!40907'].status, 'paused_human');
+    assert.equal(state.body.items['23!40907'].pendingJob, null);
+    assert.equal(state.body.items['23!40907'].humanBatch, null);
+    assert.match(state.body.items['23!40907'].lastReason, /已取消/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('人工评论批次复审后若出现新人工回复则不自动关闭', async () => {
+  const putCalls = [];
+  const h = createHarness({
+    gitlabPut: async (endpoint, body) => {
+      putCalls.push({ endpoint, body });
+      throw new Error('不应自动关闭');
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [{
+      id: 'disc-human-1',
+      notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+    }];
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth, body: { key: '23!40907' } });
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    const jobId = claimed.body.job.jobId;
+    h.mockState.discussions[0].notes.push(
+      { id: 301, system: false, resolvable: true, resolved: false, author: { id: 10, username: 'wenjun' }, body: '已修复并推送' },
+      { id: 302, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '还有一个场景没处理' }
+    );
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId, phase: 'done', status: 'pushed', newHeadSha: 'sha-2222222' },
+    });
+    h.mockState.mr.diff_refs.head_sha = 'sha-2222222';
+    h.mockState.pipelines = [{ id: 9002, sha: 'sha-2222222', status: 'success' }];
+    await h.api.pollEnabledItems();
+    const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.equal(putCalls.length, 0);
+    assert.equal(state.body.items['23!40907'].status, 'paused_human');
+    assert.equal(state.body.items['23!40907'].humanBatch, null);
+    assert.match(state.body.items['23!40907'].lastError, /新的人工回复/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('人工评论批次仅自动关闭点击时那一批，后续新增的普通人工讨论保持人工处理', async () => {
+  const putCalls = [];
+  const h = createHarness({
+    gitlabPut: async (endpoint, body) => {
+      putCalls.push({ endpoint, body });
+      const id = decodeURIComponent(endpoint.match(/\/discussions\/([^?]+)\?resolved=true$/)[1]);
+      const disc = h.mockState.discussions.find((item) => item.id === id);
+      for (const note of disc?.notes || []) if (note.resolvable) note.resolved = true;
+      return { resolved: true };
+    },
+  });
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [{
+      id: 'disc-human-1',
+      notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+    }];
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+    const started = await h.call({ method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth, body: { key: '23!40907' } });
+    assert.equal(started.body.item.status, 'queued');
+
+    // 点击按钮之后才到达的普通人工评论，不属于本批快照。
+    h.mockState.discussions.push({
+      id: 'disc-human-later',
+      notes: [{ id: 501, system: false, resolvable: true, resolved: false, author: { id: 98, username: 'weibt' }, body: '新发现一处问题，稍后再看' }],
+    });
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    assert.equal(claimed.statusCode, 200);
+    assert.equal(claimed.body.job.humanBatch, true);
+    const jobId = claimed.body.job.jobId;
+    h.mockState.discussions[0].notes.push({
+      id: 301, system: false, resolvable: true, resolved: false,
+      author: { id: 10, username: 'wenjun' }, body: '已修复并推送',
+    });
+    await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId, phase: 'done', status: 'pushed', newHeadSha: 'sha-2222222' },
+    });
+    h.mockState.mr.diff_refs.head_sha = 'sha-2222222';
+    h.mockState.pipelines = [{ id: 9002, sha: 'sha-2222222', status: 'success' }];
+    await h.api.pollEnabledItems();
+    const state = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
+    assert.deepEqual(putCalls.map((item) => item.endpoint), [
+      '/projects/23/merge_requests/40907/discussions/disc-human-1?resolved=true',
+    ]);
+    assert.equal(state.body.items['23!40907'].status, 'paused_human');
+    assert.equal(state.body.items['23!40907'].humanCount, 1);
+    assert.equal(state.body.items['23!40907'].humanBatch, null);
+    assert.equal(h.mockState.discussions[0].notes[0].resolved, true);
+    assert.equal(h.mockState.discussions[1].notes[0].resolved, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('人工评论批次 Runner 返回 converged 时不得跳过复审直接收敛', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [{
+      id: 'disc-human-1',
+      notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+    }];
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth, body: { key: '23!40907' } });
+    const claimed = await h.call({ method: 'POST', urlPath: '/api/review-loop/runner/claim', headers: auth, body: {} });
+    const reported = await h.call({
+      method: 'POST',
+      urlPath: '/api/review-loop/runner/report',
+      headers: auth,
+      body: { jobId: claimed.body.job.jobId, phase: 'done', status: 'converged', reason: '认为已处理完' },
+    });
+    assert.equal(reported.statusCode, 200);
+    assert.equal(reported.body.item.status, 'paused_human');
+    assert.equal(reported.body.item.humanBatch, null);
+    assert.match(reported.body.item.lastReason, /converged/);
+    assert.equal(h.mockState.discussions[0].notes[0].resolved, false);
   } finally {
     h.cleanup();
   }

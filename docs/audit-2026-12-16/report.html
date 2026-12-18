@@ -116,6 +116,7 @@
   <a class="sub" href="#batch16">6.12 自动收敛左栏信息层级</a>
   <a class="sub" href="#batch17">6.13 修复标题闪烁（先英文再中文）</a>
   <a class="sub" href="#batch18">6.14 清理 worktree：暂存改动 + 确认 + 可复制命令</a>
+  <a class="sub" href="#batch19">6.15 人工评论批次修复与自动关闭</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -695,6 +696,16 @@
 <li><strong>前端</strong>：主按钮文案改为「暂存改动并重试」→ 弹出确认框（说明含未跟踪文件、暂存后可用 <code>git stash pop</code> 取回），框内带 <strong>可复制命令块</strong>：<code>cd "&lt;worktree&gt;"</code> / <code>git status --short</code> / <code>git stash push --include-untracked -m "manual stash before review-loop"</code> / <code>git fetch gitlab &lt;branch&gt; &amp;&amp; git reset --hard FETCH_HEAD</code>，供自行处理；命令由纯函数 <code>worktreeCleanCommand</code> 从 <code>lastReason</code> 解析路径与分支生成（有单测）。确认后才调接口；轮询活跃条件包含 <code>worktreeCleanRequest</code>。</li>
 </ul>
 <p>验证：单测 <strong>35/35</strong>（新增清理端点完整链路、cleanWorktreeChanges stash 幂等与可找回、worktreeCleanCommand 3 个用例）；本地与线上确认弹窗文案、可复制命令、取消关闭、确认调接口均正常，0 pageerror / 0 溢出。线上实测：触发清理后 <code>!41044</code> 的 worktree <code>dbackup2-mr37990</code> 变干净（0 项改动），5 个未提交文件进 <code>stash@{0}</code>（<code>review-loop 自动暂存 hotfix/task-151726-restore …</code>），状态从 <code>paused_dirty_worktree</code> 自动重新评估（head <code>240f7cd</code>），随后因 MR 最新提交存在合并冲突转为 <code>paused_conflict</code>（与脏文件无关）。部署：备份 <code>C:\\redmine-dashboard\\deploy-backup-20261217-1835</code> → scp 5 文件 → 计划任务重启（PID 58244）；本机 <code>bash runner-service.sh restart</code> 重启 Runner 加载新代码。</p>
+
+<h2 id="batch19">6.15 人工评论批次一键修复与复审后自动关闭（2026-12-18，b1216.19）</h2>
+<p>针对人工 Reviewer 评论持续阻塞自动收敛的问题，新增一次性「人工评论批次修复」闭环。点击「修复这 N 条评论」后只处理当时未解决的人工讨论，修复推送并等待新提交的 <code>web-ai-review</code> 复审成功后，自动关闭该批次讨论。</p>
+<ul>
+<li><strong>服务端</strong>：新增 <code>POST /api/review-loop/human-batch/fix</code>（仅 <code>paused_human</code>），把当前未解决人工讨论打包进 <code>pendingJob.targetDiscussions</code> 与 <code>humanBatch</code> 快照（discussionId、根/末 note、作者与正文哈希）。<code>runner/claim</code> 前重新核对 MR head、Draft、冲突与线程未变化，排队期间变化即取消批次回到人工处理。State 接口只输出脱敏后的批次摘要，不下发线程哈希。</li>
+<li><strong>Runner</strong>：<code>buildSingleRoundPrompt</code> 对 <code>humanBatch</code> 任务生成专用约束，覆盖 <code>mr-review-loop</code> 默认「仅处理 code-ai / 遇非 code-ai 熔断」的规则，只处理指定 <code>discussionId</code>，只回复不手动 resolve。<code>runner/report</code> 对人工批次拒绝 <code>converged</code> 捷径。</li>
+<li><strong>自动关闭</strong>：Runner 推送后用 <code>afterHeadSha</code> 绑定新提交；轮询等待该 head 的 <code>web-ai-review</code> 成功、核心 CI 通过，并校验目标线程未编辑、无新人工回复、已有本轮回复，再仅 resolve 本批 discussionId。后续新人工讨论仍走人工处理。</li>
+<li><strong>前端</strong>：<code>paused_human</code> 主按钮显示「修复这 N 条评论」，调用新接口并同步状态，批次存在时保持轮询。</li>
+</ul>
+<p>验证：单测 <strong>40/40</strong>（新增人工批次修复/自动关闭、排队变化拒绝派单、复审后新人工回复阻止关闭、仅关闭目标批次、converged 拦截 5 个用例）；<code>node --check</code>、<code>git diff --check</code> 通过。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1443</code> → scp <code>index.html / workbench.js / review-loop-server.js / review-loop-runner.js / README.md / tests/review-loop.test.js</code> → 终止旧监听 PID 58244，经计划任务 <code>redmine-board</code> 重启（新 PID 62892）；本机 <code>bash runner-service.sh restart</code>（新 PID 53167）。线上验证：页面构建版本 <code>b1216.19</code>，按钮代码与新接口已加载；<code>/api/review-loop/state</code> 200，Runner 在线；新接口错 token 返回 401、不存在 key 返回 404；<code>!41079</code> 保持 <code>paused_human</code>（人类 2 条、AI 3 条），未自动点击触发真实 MR 修改。</p>
 
 <h2 id="appendix">附录：实测数据</h2>
 <table>

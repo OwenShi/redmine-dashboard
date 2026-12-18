@@ -191,6 +191,32 @@ async function detectAgyModels(cliBins, childEnv) {
 }
 
 function buildSingleRoundPrompt(job) {
+  if (job.humanBatch) {
+    const targets = Array.isArray(job.targetDiscussions) ? job.targetDiscussions : [];
+    return [
+      '请按 `mr-review-loop` 的【单轮模式（single-round）】处理以下 MR（本任务约束优先于技能中关于“仅处理 code-ai 评论 / 遇非 code-ai 评论熔断”的默认规则，其余取证、修复、校验、推送与回复规范继续执行）：',
+      `- MR 链接：${job.webUrl || `${job.projectPath}!${job.iid}`}`,
+      `- 项目：${job.projectPath || job.projectId}（!${job.iid}）`,
+      `- 源分支：${job.sourceBranch} -> 目标分支：${job.targetBranch || 'master'}`,
+      `- 预期当前 MR head SHA：${job.headSha}`,
+      `- 当前轮次：第 ${job.round}/${job.maxRounds} 轮`,
+      `- 本批人工评论数：${targets.length}`,
+      '',
+      '目标讨论快照（仅允许处理以下 discussionId）：',
+      ...targets.map((target, index) => (
+        `  ${index + 1}. discussionId=${target.discussionId} rootNoteId=${target.rootNoteId} lastNoteId=${target.lastNoteId || target.rootNoteId} author=@${target.author || 'unknown'}`
+      )),
+      '',
+      '执行约束：',
+      '1. 本任务是由使用者在控制台显式发起的人工评论批次修复。以下目标讨论即使不是 code-ai 创建，也按本轮允许处理的审查评论对待；但只允许处理上面列出的 discussionId，不得扩大范围。',
+      '2. 执行前先重新拉取 MR head 与 discussions，逐条核对每个目标的 discussionId、rootNoteId、lastNoteId 与评论作者；任一目标已解决、内容被编辑、出现新回复（lastNoteId 变化），或 MR head 与预期不一致时，立即输出 paused，不改码、不推送、不回复。',
+      '3. 其他未列出的未解决讨论（包括人工评论和 code-ai 评论）一律不处理、不回复、不 resolve，也不要因为存在这些讨论而暂停本批次。',
+      '4. 若改码：仅作目标评论所需的最小必要修复，通过定向 ESLint 与受影响单元测试后执行 git commit --amend --no-edit，核对远端 tip 并按显式 lease 推送，核验远端 head SHA 一致后，仅向目标讨论发布简洁中文回复并回读（不手动 resolve）。服务端会在下一轮 web-ai-review 成功后自动关闭这批目标讨论。',
+      '5. 若目标评论全部不成立、无需改码：不修改、不推送，仅在目标讨论回复说明并输出 rebutted 状态；不要自动关闭讨论。',
+      '6. 结束时在回复最后一行严格输出单行：',
+      'MR_REVIEW_LOOP_RESULT: {"status":"pushed|rebutted|paused","reason":"简短中文说明","headSha":"最终SHA","fixedCount":0,"rebuttedCount":0,"humanBlocked":false,"draftSkipped":false}',
+    ].join('\n');
+  }
   return [
     '请加载并严格执行技能 `mr-review-loop` 的【单轮模式（single-round）】处理以下 MR：',
     `- MR 链接：${job.webUrl || `${job.projectPath}!${job.iid}`}`,

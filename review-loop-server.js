@@ -637,9 +637,9 @@ function createReviewLoopApi(deps = {}) {
       }
       if (allowNewReplies) {
         const runnerReplied = added.some((note) => currentUserId && Number(note.authorId) === Number(currentUserId));
-        const unexpected = added.find((note) => !currentUserId || Number(note.authorId) !== Number(currentUserId));
-        if (unexpected) return { ok: false, reason: `讨论 ${target.discussionId} 出现新的人工回复` };
         if (!runnerReplied) return { ok: false, reason: `讨论 ${target.discussionId} 缺少本轮 Runner 回复` };
+        // 复审就绪后，目标线程内人工 Reviewer 的确认/追加回复不应阻止自动关闭；
+        // 批次外新增的普通讨论不会进入这里，仍由人工处理，不会被误关闭。
       }
       unresolvedTargets.push(current);
     }
@@ -828,6 +828,8 @@ function createReviewLoopApi(deps = {}) {
       } else if (!batch.afterHeadSha || headSha !== batch.afterHeadSha) {
         entry.humanBatch = null;
         entry.lastError = `评论批次推送后的提交已变化（当前 ${headSha.slice(0, 7)}），自动关闭已取消，请重新确认`;
+      } else if (!discussionsAvailable || !userId) {
+        // 讨论列表或当前账号信息暂时读取失败时保留 waiting_review，交给下次巡检重试，避免误清批次。
       } else {
         const reviewReady = !entry.draft && !mergeConflict && Boolean(matchedPipeline)
           && !coreFailedJob && !otherFailedJob && !pipelineFailedOther && !aiReviewFailed && !aiReviewSkipped

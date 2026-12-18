@@ -123,6 +123,7 @@
   <a class="sub" href="#batch20">6.16 批次覆盖全部待处理评论</a>
   <a class="sub" href="#batch21">6.17 状态配色、链接一致性、流式进度与默认 10 轮</a>
   <a class="sub" href="#mobile20261218">6.18 移动端样式支持（b1216.22）</a>
+  <a class="sub" href="#batch23">6.19 人工回复不阻塞评论批次自动关闭（b1216.23）</a>
   <a href="#appendix">附录：实测数据</a>
 </nav>
 <main>
@@ -750,6 +751,15 @@
 </div>
 <p class="note">部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1725</code> → scp <code>board.css / workbench.css / index.html / workbench.js / board.js / README.md</code> → 终止旧 PID 62596，经计划任务 <code>redmine-board</code> 重启（新 PID 62040）。远端 6 个文件 SHA-256 与本机一致；线上构建号 <code>b1216.22</code>，<code>/api/review-loop/state</code> 200、Runner 在线（PID 91790、能力 agy / claude），4 个托管项均保持 10 轮。</p>
 
+<h2 id="batch23">6.19 人工回复不阻塞评论批次自动关闭（2026-12-18，b1216.23）</h2>
+<p>现场核对 <code>!41044</code> 与 <code>!41079</code> 的 GitLab 讨论、Review Loop state 和运行记录后确认：<code>!41044</code> 的 9 条人工批次目标在线程没有新增回复时，已由当前账号 <code>wenjun</code> 于 17:01:25 左右按预期自动 resolve。问题出在 <code>!41079</code> 的 5 条目标线程：Runner 于 15:58 回复后，人工 Reviewer <code>weibt</code> 于 17:11 在目标线程内追加了「已确认修复」等回复，而旧校验把所有非当前账号的新增回复都视为 <code>unexpected</code> 并返回「出现新的人工回复」，从而放弃自动关闭。该批线程随后由人工账号在 17:11 手动 resolve，<code>web-ai-review</code> 在 17:12:49 才完成，所以用户看到的是「人工回复后，即使等 AI/CI 审查完成也不会自动 resolve」。</p>
+<ul>
+<li><strong>复审校验调整</strong>：<code>validateHumanBatchThreads</code> 在 <code>allowNewReplies</code> 模式下不再因目标线程内的人工追加回复而拒绝自动关闭，只要求该线程仍未解决且存在当前账号的本轮 Runner 回复；批次外新增的普通人工讨论仍不在此校验范围内，保持人工处理，不会误关闭。</li>
+<li><strong>异常读取保护</strong>：讨论列表或当前账号信息暂时读取失败时，保留 <code>humanBatch.stage = waiting_review</code> 并记录错误等待下轮巡检重试，不再把读取失败误当成「目标已全部解决」而清空批次。</li>
+<li><strong>文档同步</strong>：README 的批次修复说明更新为「自动关闭仍未解决且已有本轮 Runner 回复的目标讨论，人工 Reviewer 在目标线程内的确认/回复不阻止关闭；点击后新增的普通人工讨论仍人工处理」。</li>
+</ul>
+<p>验证：单测 <strong>48/48</strong> 通过（将旧「出现新人工回复不关闭」用例改为「出现人工回复仍自动关闭」，新增「缺少本轮 Runner 回复不关闭」「讨论列表暂时不可用保留批次等待重试」用例）；<code>node --check review-loop-server.js</code>、<code>node --check tests/review-loop.test.js</code>、<code>git diff --check</code> 通过。部署：177 备份 <code>C:\redmine-dashboard\deploy-backup-20261218-1739</code> → scp <code>review-loop-server.js / index.html / README.md / tests/review-loop.test.js</code> → 远端 SHA-256 与本机一致 → 终止旧 PID 62040，经计划任务 <code>redmine-board</code> 重启（新 PID 59536）。线上验证：构建号 <code>b1216.23</code>，<code>/api/review-loop/state</code> 200，Runner 在线（PID 91790、能力 agy / claude），当前无运行中或排队中的托管任务；未点击按钮触发新的真实 MR 修改。</p>
+
 <h2 id="appendix">附录：实测数据</h2>
 <table>
 <thead><tr><th>指标</th><th>实测值</th><th>参考 / 结论</th></tr></thead>
@@ -771,7 +781,7 @@
 </table>
 <p class="note">截图原件位于 <code>docs/audit-2026-12-16/assets/</code>。样式普查原始 JSON：<code>/tmp/devflow-audit/census.json</code>（临时目录，未入库）。</p>
 
-<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；最新已部署至 172.16.3.177（b1216.22，见 6.18 节）</footer>
+<footer>DevFlow Audit · 2026-12-16 · 前半基于 b1216.9 实测；6.5 节为同日本地主题改造记录；最新已部署至 172.16.3.177（b1216.23，见 6.19 节）</footer>
 </main>
 </div>
 </body>

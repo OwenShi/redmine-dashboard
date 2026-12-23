@@ -146,7 +146,8 @@ function unresolvedDiscussions(discussions, currentUser, aiUser = (process.env.R
       isAiReview: isCodeAiDiscussion(first, aiUser),
       lastReplyAuthor: last?.id !== first.id ? (last?.author?.username || '') : '',
       lastReplyIsCurrentUser: Boolean(currentUser && last && last.id !== first.id && last.author?.id === currentUser),
-      excerpt: String(first.body || '').trim().slice(0, 240),
+      excerpt: String(first.body || '').trim().slice(0, 1200),
+      truncated: String(first.body || '').trim().length > 1200,
       state: authored ? 'self' : replied ? 'replied' : currentUser ? 'unanswered' : 'open',
     }];
   });

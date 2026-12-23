@@ -491,7 +491,7 @@ function groupByVersionAndStatus(issues, closedStatuses = new Map()) {
   const versionCount = Object.create(null);
 
   for (const issue of issues) {
-    const version = issue.fixed_version ? issue.fixed_version.name : '（无版本）';
+    const version = issue.fixed_version ? issue.fixed_version.name : '未规划版本';
     const status = issue.status ? issue.status.name : '未知';
     const tracker = issue.tracker ? issue.tracker.name : '其他';
 

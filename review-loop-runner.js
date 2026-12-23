@@ -1524,7 +1524,7 @@ async function startRunner() {
         blocker: 'dirty_worktree',
         reason,
         logTail: logText,
-        run: { ...baseRun(), worktreePath },
+        run: { ...baseRun(), worktreePath, dirtyFiles: summarizeDirtyEntries(dirty).entries.slice(0, 20) },
       });
       return;
     }

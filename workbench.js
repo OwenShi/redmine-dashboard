@@ -16,15 +16,15 @@ const REVIEW_LOOP_STATUS_META = {
   waiting_pipeline: { label: '等待创建流水线', tone: 'waiting' },
   waiting_ci: { label: 'AI 审查 / CI 运行中', tone: 'waiting' },
   waiting_review: { label: '已回复，等待复核', tone: 'waiting' },
-  queued: { label: '已入队，等待 Runner', tone: 'attention' },
-  running: { label: 'Runner 处理中', tone: 'attention' },
+  queued: { label: '已入队，等待 Runner', tone: 'waiting' },
+  running: { label: 'Runner 处理中', tone: 'waiting' },
   converged: { label: '已通过', tone: 'good' },
   paused_draft: { label: 'Draft 跳过，请去掉 Draft', tone: 'attention' },
-  paused_conflict: { label: '合并冲突，已暂停', tone: 'attention' },
+  paused_conflict: { label: '合并冲突，已暂停', tone: 'danger' },
   paused_human: { label: '含人类评论，已暂停', tone: 'danger' },
   paused_rebutted: { label: '已回复说明不改，待确认', tone: 'attention' },
   paused_confirm_resolve: { label: '复审已结束，讨论待确认关闭', tone: 'attention' },
-  paused_max_rounds: { label: '已达轮数上限，已暂停', tone: 'danger' },
+  paused_max_rounds: { label: '已达轮数上限，已暂停', tone: 'attention' },
   paused_no_worktree: { label: '缺少 worktree，请准备', tone: 'attention' },
   paused_stale_worktree: { label: '需同步 worktree', tone: 'attention' },
   paused_dirty_worktree: { label: 'worktree 有未提交改动', tone: 'attention' },
@@ -32,10 +32,26 @@ const REVIEW_LOOP_STATUS_META = {
   paused_agent: { label: 'Runner 暂停，请核查', tone: 'danger' },
   paused_timeout: { label: 'Runner 超时未回报', tone: 'danger' },
   ci_failed: { label: '代码 CI 失败，已暂停', tone: 'danger' },
-  ai_review_failed: { label: 'AI 审查异常，已暂停', tone: 'attention' },
+  ai_review_failed: { label: 'AI 审查异常，已暂停', tone: 'danger' },
   disabled: { label: '跟进已暂停', tone: 'neutral' },
   closed: { label: 'MR 已结束', tone: 'neutral' },
 };
+const REVIEW_LOOP_ATTENTION_STATUSES = new Set([
+  'paused_draft', 'paused_conflict', 'paused_human', 'paused_no_worktree',
+  'paused_stale_worktree', 'paused_dirty_worktree', 'paused_max_rounds',
+  'paused_rebutted', 'paused_confirm_resolve', 'paused_agent', 'paused_timeout',
+  'ci_failed', 'ai_review_failed',
+]);
+
+function reviewLoopBucketOf(item) {
+  const status = String(item?.status || '');
+  if (status === 'converged' || status === 'closed') return 'done';
+  if (status === 'disabled' || status === 'paused_cancelled') return 'paused';
+  if (REVIEW_LOOP_ATTENTION_STATUSES.has(status)) return 'attention';
+  if (status === 'waiting_review' && /已处理过/.test(String(item?.lastReason || ''))) return 'attention';
+  if (item?.lastError) return 'attention';
+  return 'active';
+}
 const STALE_DRAFT_DAYS = 14;
 
 // 从 paused_dirty_worktree 的 lastReason 里解出 worktree 路径与分支，生成可在终端自行执行的清理命令
@@ -94,6 +110,7 @@ const WORKBENCH_TAGS = {
   draftCi: { label: 'Draft CI 失败', tone: 'attention' },
   draftConflict: { label: 'Draft 冲突', tone: 'neutral' },
   aiLoop: { label: 'AI 跟进', tone: 'waiting' },
+  noLoop: { label: '未开启跟进', tone: 'waiting' },
   task: { label: '待推进', tone: 'neutral' },
   running: { label: 'CI 运行中', tone: 'waiting' },
   merge: { label: '待合入', tone: 'waiting' },
@@ -192,9 +209,10 @@ function readWorkbenchState() {
       views: Array.isArray(state.views) ? state.views : [],
       links: state.links || {},
       snapshots: state.snapshots || {},
+      recentViews: Array.isArray(state.recentViews) ? state.recentViews.slice(0, 5) : [],
     };
   } catch {
-    return { follows: [], views: [], links: {}, snapshots: {} };
+    return { follows: [], views: [], links: {}, snapshots: {}, recentViews: [] };
   }
 }
 
@@ -409,9 +427,9 @@ function workbench() {
       scope: 'all', project: '', version: '', role: '', search: '',
       sort: (typeof localStorage !== 'undefined' && localStorage.getItem('rb_wb_sort')) || 'urgency',
       viewId: '', viewName: '', saveViewOpen: false,
-      selected: '', section: 'queue', queue: 'action', tags: [], staleExpanded: false, expanded: {}, worktrees: [], worktreeErrors: [],
+      selected: '', section: 'queue', queue: 'action', tags: [], staleExpanded: false, expanded: {}, worktrees: [], worktreeErrors: [], mobileDetailOpen: false,
       linkKind: 'mr', linkInput: '', linkError: '', linkBusy: false,
-      discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {},
+      discussions: {}, lastComments: {}, discussionBusy: {}, discussionErrors: {}, expandedDiscussions: {}, branchExpanded: false,
       reviewLoop: {
         loaded: false,
         fetchedAt: '',
@@ -427,6 +445,8 @@ function workbench() {
         error: '',
         filter: 'all',
         selectedKey: '',
+        mobileDetailOpen: false,
+        humanPick: {},
         defaultRunnerChoice: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_RUNNER_KEY)) || '',
         defaultModels: {
           agy: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_MODEL_AGY_KEY)) || '',
@@ -438,12 +458,22 @@ function workbench() {
         etag: '',
         confirm: null,
       },
-      searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0,
+      searchOpen: false, query: '', searchIndex: 0, searchRemote: null, searchError: '', searchBusy: false, searchId: 0, narrowViewport: false,
       copyFallback: '',
     },
     wbLinkOptions: WB_LINKS,
     wbRoleLabels: MR_ROLE_LABELS,
 
+    initNarrowViewport() {
+      if (typeof matchMedia !== 'function') return;
+      const mq = matchMedia('(max-width: 700px)');
+      this.wb.narrowViewport = mq.matches;
+      if (this._narrowMqBound) return;
+      this._narrowMqBound = true;
+      const onChange = (e) => { this.wb.narrowViewport = e.matches; };
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+      else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+    },
     persistWorkbench() {
       try {
         localStorage.setItem(WORKBENCH_STORAGE, JSON.stringify(this.wb.state));
@@ -834,6 +864,10 @@ function workbench() {
     },
     get wbVisible() { return this.wb.visible; },
     get wbActiveEntry() { return this.wb.active; },
+    get wbMobileFilterCount() {
+      const wb = this.wb;
+      return [wb.project, wb.version, wb.sort !== 'urgency', wb.scope !== 'all', wb.role, wb.viewId].filter(Boolean).length;
+    },
     get wbExtraFilterCount() {
       return (this.wb.scope !== 'all' ? 1 : 0) + (this.wb.role ? 1 : 0) + (this.wb.viewId ? 1 : 0);
     },
@@ -870,23 +904,30 @@ function workbench() {
     entryMatchesTags(entry, selected) {
       if (!selected.length) return true;
       if (selected.includes('aiLoop') && this.entryHasReviewLoop(entry)) return true;
+      if (selected.includes('noLoop') && !this.entryHasReviewLoop(entry) && (entry.mrs || []).some((mr) => mr.state === 'opened')) return true;
       return entry.tags.some((tag) => selected.includes(tag.key));
     },
     get wbFilterTags() {
       const counts = new Map();
       const selected = this.wb.tags;
       let aiLoopCount = 0;
+      let noLoopCount = 0;
       for (const entry of this.wbVisible) {
         if (entry.group !== this.wb.queue) continue;
+        if (entry.isStaleDraft && !this.entryHasReviewLoop(entry)) continue;
         if (this.entryHasReviewLoop(entry)) aiLoopCount += 1;
+        else if ((entry.mrs || []).some((mr) => mr.state === 'opened')) noLoopCount += 1;
         for (const tag of entry.tags) counts.set(tag.key, (counts.get(tag.key) || 0) + 1);
       }
       const list = [];
       if (aiLoopCount > 0 || selected.includes('aiLoop')) {
         list.push({ ...WORKBENCH_TAGS.aiLoop, key: 'aiLoop', count: aiLoopCount });
       }
+      if (noLoopCount > 0 || selected.includes('noLoop')) {
+        list.push({ ...WORKBENCH_TAGS.noLoop, key: 'noLoop', count: noLoopCount });
+      }
       for (const [key, tag] of Object.entries(WORKBENCH_TAGS)) {
-        if (key === 'aiLoop') continue;
+        if (key === 'aiLoop' || key === 'noLoop') continue;
         if (key === 'task' && !selected.includes('task')) continue;
         if (counts.has(key) || selected.includes(key)) {
           list.push({ ...tag, key, count: counts.get(key) || 0 });
@@ -924,6 +965,11 @@ function workbench() {
           staleEntries,
         };
       });
+    },
+    goWorkbenchPickMr() {
+      this.switchTab('workbench');
+      this.showWorkbenchQueue('action');
+      this.wb.tags = ['noLoop'];
     },
     showWorkbenchQueue(key) {
       if (this.wb.queue !== key) {
@@ -1002,7 +1048,9 @@ function workbench() {
       return this.worktreesForEntry(this.wbActiveEntry);
     },
 
+    closeWorkbenchMobileDetail() { this.wb.mobileDetailOpen = false; },
     selectWorkbench(entry) {
+      this.recordRecentView(entry.ref);
       this.wb.selected = entry.key;
       this.wb.linkInput = '';
       this.wb.linkError = '';
@@ -1015,7 +1063,7 @@ function workbench() {
         });
       }
       if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
-        this.$nextTick(() => this.$refs.wbDetail?.scrollIntoView({ block: 'start' }));
+        this.wb.mobileDetailOpen = true;
       } else {
         this.$nextTick(() => {
           const scroll = this.$refs.wbDetail?.querySelector('.wb-detail-scroll');
@@ -1112,6 +1160,8 @@ function workbench() {
       }
     },
 
+    toggleDiscussionExpanded(id) { this.wb.expandedDiscussions[id] = !this.wb.expandedDiscussions[id]; },
+    isDiscussionExpanded(id) { return Boolean(this.wb.expandedDiscussions[id]); },
     workbenchMrKey(mr) { return refKey(mrRef(mr)); },
     reviewLoopMrKey(mr) { return mr ? String(mr.project_id) + '!' + String(mr.iid) : ''; },
     wbDiscussionLabel(state) {
@@ -1198,22 +1248,17 @@ function workbench() {
       }
       return null;
     },
-    reviewLoopBucket(item) {
-      const status = String(item?.status || '');
-      if (status === 'converged' || status === 'closed') return 'done';
-      if (status.startsWith('paused_') || status === 'disabled' || status === 'ci_failed' || status === 'ai_review_failed' || item?.lastError) return 'attention';
-      return 'active';
-    },
+    reviewLoopBucket(item) { return reviewLoopBucketOf(item); },
     get reviewLoopCounts() {
-      const counts = { all: 0, attention: 0, active: 0, done: 0 };
+      const counts = { all: 0, attention: 0, active: 0, done: 0, paused: 0 };
       for (const item of this.reviewLoopList) {
         counts.all += 1;
-        counts[this.reviewLoopBucket(item)] += 1;
+        counts[reviewLoopBucketOf(item)] += 1;
       }
       return counts;
     },
     get reviewLoopFilterLabel() {
-      return ({ all: '全部', attention: '需处理', active: '处理中', done: '已通过' })[this.wb.reviewLoop.filter || 'all'] || '全部';
+      return ({ all: '全部', attention: '需处理', active: '处理中', done: '已通过', paused: '已暂停' })[this.wb.reviewLoop.filter || 'all'] || '全部';
     },
     get reviewLoopPageList() {
       const filter = this.wb.reviewLoop.filter || 'all';
@@ -1234,9 +1279,13 @@ function workbench() {
     selectReviewLoopItem(key) {
       this.wb.reviewLoop.selectedKey = key;
       if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) {
-        this.$nextTick(() => this.$refs.lpDetail?.scrollIntoView({ block: 'start' }));
+        this.wb.reviewLoop.mobileDetailOpen = true;
       }
+      this.$nextTick(() => {
+        this.$refs.lpList?.querySelector('.lp-row.selected')?.scrollIntoView({ block: 'nearest' });
+      });
     },
+    closeReviewLoopMobileDetail() { this.wb.reviewLoop.mobileDetailOpen = false; },
     reviewLoopItemAsMr(item) {
       return item ? { project_id: item.projectId, iid: item.iid } : null;
     },
@@ -1259,6 +1308,11 @@ function workbench() {
       if (!branches.length) return '';
       return branches.length > 1 ? branches[0] + ' +' + (branches.length - 1) : branches[0];
     },
+    wbEntryBranches(entry) {
+      if (!entry) return [];
+      return [...new Set([entry.issue?.branch, ...(entry.mrs || []).map((mr) => mr.source_branch)].filter(Boolean))];
+    },
+    toggleEntryBranches() { this.wb.branchExpanded = !this.wb.branchExpanded; },
     wbEntryTargetBranch(entry) {
       if (!entry) return '';
       const targets = [...new Set((entry.mrs || []).map((mr) => mr.target_branch).filter(Boolean))];
@@ -1284,21 +1338,21 @@ function workbench() {
         case 'watching': return { tone: 'waiting', label: '跟进中' };
         case 'waiting_pipeline': return { tone: 'waiting', label: '等待流水线' };
         case 'waiting_ci': return { tone: 'waiting', label: 'CI / AI 审查中' };
-        case 'waiting_review': return { tone: 'waiting', label: /已处理过/.test(reason) ? '等待新提交' : '等待下轮复核' };
-        case 'paused_draft': return { tone: 'attention', label: 'Draft，待移除' };
-        case 'paused_conflict': return { tone: 'attention', label: /rebase/i.test(reason) ? '需 rebase' : '合并冲突，待处理' };
-        case 'paused_human': return { tone: 'danger', label: '有人类评论，待人工处理' };
-        case 'paused_no_worktree': return { tone: 'attention', label: '缺 worktree，待准备' };
-        case 'paused_stale_worktree': return { tone: 'attention', label: '本地分支落后，待同步' };
+        case 'waiting_review': return { tone: /已处理过/.test(reason) ? 'attention' : 'waiting', label: /已处理过/.test(reason) ? '等待新提交' : '等待下轮复核' };
+        case 'paused_draft': return { tone: 'attention', label: 'Draft · 待移除' };
+        case 'paused_conflict': return { tone: 'danger', label: /rebase/i.test(reason) ? '需 rebase' : '合并冲突 · 待处理' };
+        case 'paused_human': return { tone: 'danger', label: '有人类评论 · 待人工处理' };
+        case 'paused_no_worktree': return { tone: 'attention', label: '缺 worktree · 待准备' };
+        case 'paused_stale_worktree': return { tone: 'attention', label: '本地分支落后 · 待同步' };
         case 'paused_dirty_worktree': return { tone: 'attention', label: 'worktree 有未提交改动' };
         case 'paused_max_rounds': return { tone: 'attention', label: '已达轮数上限' };
-        case 'paused_rebutted': return { tone: 'attention', label: 'AI 已回复不改，待确认' };
+        case 'paused_rebutted': return { tone: 'attention', label: 'AI 已回复不改 · 待确认' };
         case 'paused_confirm_resolve': return { tone: 'attention', label: '讨论待确认关闭' };
         case 'paused_cancelled': return { tone: 'neutral', label: '已手动中止' };
         case 'paused_agent': return { tone: 'danger', label: '执行异常暂停' };
         case 'paused_timeout': return { tone: 'danger', label: '执行超时' };
         case 'ci_failed': return { tone: 'danger', label: 'CI 未通过' };
-        case 'ai_review_failed': return { tone: 'attention', label: 'AI 审查异常' };
+        case 'ai_review_failed': return { tone: 'danger', label: 'AI 审查异常' };
         default: return { tone: hero.tone, label: hero.label || '跟进状态' };
       }
     },
@@ -1322,13 +1376,13 @@ function workbench() {
         case 'waiting_ci':
           return make('waiting', '处理中', 'CI 与 AI 审查运行中', '');
         case 'waiting_review':
-          if (/已处理过/.test(reason)) return make('attention', '需处理', '当前提交已处理过', '推送新提交，或重新检查');
+          if (/已处理过/.test(reason)) return make('attention', '需处理', '当前提交已处理过', '推送新提交后自动继续，或手动重检');
           return make('waiting', '处理中', '等待下一轮复核', '');
         case 'paused_draft':
           return make('attention', '需处理', 'MR 还是 Draft', '移除 Draft 后自动继续');
         case 'paused_conflict': {
           const needRebase = /rebase/i.test(String(item.lastReason || ''));
-          return make('attention', '需处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
+          return make('danger', '需处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
         }
         case 'paused_human':
           return make('danger', '需处理', '存在人类评论', '可让 AI 修复待处理评论，或到 MR 查看');
@@ -1355,7 +1409,7 @@ function workbench() {
         case 'ci_failed':
           return make('danger', '需处理', '流水线未通过', '查看失败 job 并修复');
         case 'ai_review_failed':
-          return make('attention', '需处理', 'AI 审查任务异常', '查看日志或重试');
+          return make('danger', '需处理', 'AI 审查任务异常', '查看日志或重试');
         case 'disabled':
           return make('neutral', '已暂停', '跟进已暂停', '恢复后继续巡检');
         case 'closed':
@@ -1376,12 +1430,11 @@ function workbench() {
       if (this.reviewLoopNeedsWorktreeSync(item)) return item.worktreeSyncRequest ? '同步 worktree…' : '同步 worktree 并继续';
       if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
       if (item.status === 'paused_human') {
-        const count = this.reviewLoopBatchCount(item);
-        return count > 0 ? `修复这 ${count} 条评论` : '';
+        const loaded = this.reviewLoopHumanDiscussions(item);
+        const count = loaded ? this.reviewLoopHumanSelectedIds(item).length : this.reviewLoopBatchCount(item);
+        return count > 0 ? `修复选中的 ${count} 条评论` : '';
       }
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
-      if (item.status === 'disabled') return '恢复跟进';
-      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return '立即检查';
       if (item.status === 'paused_dirty_worktree') return item.worktreeCleanRequest ? '清理并重试…' : '暂存改动并重试';
       if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) return '重新执行';
       if (item.status === 'paused_confirm_resolve') return '确认已解决并关闭讨论';
@@ -1392,15 +1445,30 @@ function workbench() {
       const key = item.key || '';
       if (this.reviewLoopNeedsWorktreeSync(item)) return this.syncReviewLoopWorktree(key);
       if (this.reviewLoopNeedsWorktree(item)) return this.prepareReviewLoopWorktree(key);
-      if (item.status === 'paused_human') return this.fixReviewLoopHumanBatch(key);
+      if (item.status === 'paused_human') {
+        const loaded = this.reviewLoopHumanDiscussions(item);
+        const ids = loaded ? this.reviewLoopHumanSelectedIds(item) : undefined;
+        if (loaded && !ids.length) return undefined;
+        return this.fixReviewLoopHumanBatch(key, ids);
+      }
       if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
-      if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
       if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
-      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return this.runReviewLoopKeyNow(key);
       if (item.status === 'paused_dirty_worktree') return this.cleanReviewLoopWorktree(item);
       if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) {
         return this.runReviewLoopKeyNow(key);
       }
+      return undefined;
+    },
+    reviewLoopSecondaryLabel(item) {
+      if (!item) return '';
+      if (item.status === 'disabled') return '恢复跟进';
+      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return '重新检查';
+      return '';
+    },
+    runReviewLoopSecondaryAction(item) {
+      if (!item) return;
+      if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
+      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return this.runReviewLoopKeyNow(item.key || '');
       return undefined;
     },
     reviewLoopExternalActionLabel(item) {
@@ -1442,7 +1510,6 @@ function workbench() {
         const elapsedMs = Date.now() - Date.parse(active.startedAt);
         if (Number.isFinite(elapsedMs) && elapsedMs >= 0) parts.push(`已运行 ${this.reviewLoopRunDuration({ durationMs: elapsedMs })}`);
       }
-      if (active.cwd) parts.push(`目录 ${active.cwd}`);
       return parts.join(' · ');
     },
     reviewLoopRunBlockerLabel(blocker) {
@@ -1508,6 +1575,12 @@ function workbench() {
       if (mins < 60) return `${mins} 分 ${totalSec % 60} 秒`;
       return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
     },
+    wbShowFocus(entry) {
+      if (!entry || (!entry.actions.length && !entry.waits.length)) return false;
+      const open = (entry.mrs || []).filter((mr) => mr.state === 'opened');
+      if (entry.issue && open.length === 1 && this.reviewLoopItem(open[0])) return false;
+      return true;
+    },
     reviewLoopItem(mr) {
       const key = this.reviewLoopMrKey(mr);
       return key ? (this.wb.reviewLoop.items[key] || null) : null;
@@ -1534,9 +1607,7 @@ function workbench() {
       return Object.values(this.wb.reviewLoop.items || {}).filter((item) => item.enabled).length;
     },
     get reviewLoopNeedsAttentionCount() {
-      return Object.values(this.wb.reviewLoop.items || {}).filter((item) =>
-        item.enabled && (item.status === 'ci_failed' || item.status === 'ai_review_failed' || String(item.status || '').startsWith('paused_'))
-      ).length;
+      return this.reviewLoopCounts.attention;
     },
     isReviewLoopConfigOpen(mr) {
       const key = this.reviewLoopMrKey(mr);
@@ -1671,6 +1742,17 @@ function workbench() {
         return;
       }
       this.setWorkbenchNotice('操作失败：' + err.message);
+    },
+    get reviewLoopSettingsDirty() {
+      const rl = this.wb.reviewLoop;
+      const read = (key) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : '') || '';
+      const storedRunner = read(REVIEW_LOOP_RUNNER_KEY);
+      const storedAgy = read(REVIEW_LOOP_MODEL_AGY_KEY);
+      const storedClaude = read(REVIEW_LOOP_MODEL_CLAUDE_KEY);
+      const runner = ['agy', 'claude'].includes(rl.defaultRunnerChoice) ? rl.defaultRunnerChoice : rl.defaultRunner;
+      return runner !== (storedRunner || rl.defaultRunner)
+        || String(rl.defaultModels?.agy || '').trim() !== storedAgy
+        || String(rl.defaultModels?.claude || '').trim() !== storedClaude;
     },
     saveReviewLoopSettings() {
       const rl = this.wb.reviewLoop;
@@ -1912,7 +1994,53 @@ function workbench() {
         this.setReviewLoopBusy(key, false);
       }
     },
-    async fixReviewLoopHumanBatch(key) {
+    reviewLoopDiscussionsKey(item) {
+      return this.workbenchMrKey(this.reviewLoopItemAsMr(item));
+    },
+    reviewLoopHumanDiscussions(item) {
+      const key = this.reviewLoopDiscussionsKey(item);
+      const list = this.wb.discussions[key];
+      if (Array.isArray(list)) return list.filter((d) => !d.isAiReview);
+      return null;
+    },
+    reviewLoopHumanSelectedIds(item) {
+      const key = this.reviewLoopDiscussionsKey(item);
+      const list = this.reviewLoopHumanDiscussions(item) || [];
+      const all = list.map((d) => d.discussionId || String(d.id));
+      const picked = this.wb.reviewLoop.humanPick[key];
+      if (Array.isArray(picked)) return all.filter((id) => picked.includes(id));
+      return all;
+    },
+    toggleReviewLoopHumanPick(item, id) {
+      const key = this.reviewLoopDiscussionsKey(item);
+      const current = this.reviewLoopHumanSelectedIds(item);
+      const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
+      this.wb.reviewLoop.humanPick[key] = next;
+    },
+    ensureReviewLoopDiscussions(item) {
+      if (!item || item.status !== 'paused_human') return;
+      const mr = this.reviewLoopItemAsMr(item);
+      const key = this.workbenchMrKey(mr);
+      if (this.wb.discussions[key] !== undefined || this.wb.discussionBusy[key] || this.wb.discussionErrors[key]) return;
+      this.loadWorkbenchDiscussions(mr, true);
+    },
+    reviewLoopDirtyPreviewLines(item) {
+      const structured = Array.isArray(item?.runs?.[0]?.dirtyFiles) ? item.runs[0].dirtyFiles : [];
+      if (structured.length) return structured.slice(0, 6);
+      const raw = String(item?.lastReason || '');
+      const idx = raw.indexOf('：');
+      if (idx < 0) return [];
+      return raw.slice(idx + 1).split('；').map((s) => s.trim()).filter(Boolean).slice(0, 6);
+    },
+    reviewLoopFailureJobText(item) {
+      if (item?.status === 'ci_failed') return item?.diagnostics?.coreCi?.failedJobName || '流水线失败';
+      const ai = item?.diagnostics?.aiReviewJob;
+      return [ai?.name || 'web-ai-review', ai?.status || ''].filter(Boolean).join(' · ');
+    },
+    reviewLoopFailureJobUrl(item) {
+      return item?.status === 'ci_failed' ? (item?.diagnostics?.coreCi?.failedJobUrl || '') : (item?.diagnostics?.aiReviewJob?.url || '');
+    },
+    async fixReviewLoopHumanBatch(key, discussionIds) {
       if (!key) return;
       const rl = this.wb.reviewLoop;
       if (rl.busy[key]) return;
@@ -1921,7 +2049,7 @@ function workbench() {
       try {
         const data = await this.reviewLoopApi('/api/review-loop/human-batch/fix', {
           method: 'POST',
-          body: { key },
+          body: { key, ...(Array.isArray(discussionIds) && discussionIds.length ? { discussionIds } : {}) },
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
@@ -2304,6 +2432,43 @@ function workbench() {
       }
       return result;
     },
+    get wbSearchRecent() {
+      const out = [];
+      for (const ref of (this.wb.state.recentViews || [])) {
+        const key = refKey(ref);
+        const item = this.wb.items[key];
+        if (!item) continue;
+        const issue = ref.kind === 'issue';
+        out.push({ key, ref, item, label: (issue ? '#' : '!') + ref.id,
+          title: (issue ? item.subject : item.title) || '',
+          project: (issue ? item.project : item.project_path) || '' });
+      }
+      return out.slice(0, 3);
+    },
+    get wbSearchTodo() {
+      const group = this.wbQueueGroups.find((g) => g.key === 'action');
+      return (group?.activeEntries || []).slice(0, 7).map((entry) => ({
+        key: entry.key, ref: entry.ref, item: this.wb.items[entry.key] || entry,
+        label: entry.label, title: entry.title, project: entry.project || '',
+      }));
+    },
+    wbResultKindLabel(result) {
+      return result?.ref?.kind === 'issue' ? '工单' : 'MR';
+    },
+    wbResultTone(result) {
+      if (!result) return 'neutral';
+      if (result.ref?.kind === 'issue') {
+        const status = result.item?.status || '';
+        if (/^(Resolved|Verified|Closed)$/i.test(status)) return 'good';
+        if (/^(In Progress|Feedback|Testable)$/i.test(status)) return 'waiting';
+        if (/^(Reopened)$/i.test(status)) return 'danger';
+        return 'neutral';
+      }
+      if (result.item?.has_conflicts) return 'danger';
+      if (result.item?.draft) return 'neutral';
+      if (result.item?.state === 'merged') return 'good';
+      return 'waiting';
+    },
     shiftWorkbenchSearch(offset) {
       const length = this.wbSearchMatches.length;
       if (length) this.wb.searchIndex = (this.wb.searchIndex + offset + length) % length;
@@ -2316,6 +2481,11 @@ function workbench() {
         return;
       }
       await this.lookupWorkbenchSearch();
+    },
+    openWorkbenchResultExternal(result) {
+      if (!result) return;
+      const url = result.item?.web_url || result.item?.url || '';
+      if (url) this.openUrl(url);
     },
     async lookupWorkbenchSearch() {
       const wb = this.wb;
@@ -2341,8 +2511,16 @@ function workbench() {
         if (id === wb.searchId) wb.searchBusy = false;
       }
     },
+    recordRecentView(ref) {
+      if (!ref) return;
+      const key = refKey(ref);
+      const rest = (this.wb.state.recentViews || []).filter((item) => refKey(item) !== key);
+      this.wb.state.recentViews = [ref, ...rest].slice(0, 5);
+      this.persistWorkbench();
+    },
     openWorkbenchResult(result) {
       this.wb.items[result.key] = result.item;
+      this.recordRecentView(result.ref);
       this.closeWorkbenchSearch();
       const queued = this.wbVisible.find((entry) => entry.key === result.key);
       if (queued) {
@@ -2370,6 +2548,6 @@ function workbench() {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
-    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand,
+    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf,
   };
 }

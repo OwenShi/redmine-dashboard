@@ -89,8 +89,7 @@
               aria-controls="panel-loop" :aria-selected="tab==='loop'" :tabindex="tab==='loop' ? 0 : -1"
               @click="switchTab('loop')">
         <svg class="ic" aria-hidden="true"><use href="#i-clockrun"/></svg>评审跟进
-        <span class="tab-count num" x-show="reviewLoopManagedCount" x-text="reviewLoopManagedCount"></span>
-        <span class="tab-warn num" x-show="reviewLoopNeedsAttentionCount" :title="reviewLoopNeedsAttentionCount + ' 项需处理（含 Draft 跳过）'" x-text="reviewLoopNeedsAttentionCount"></span>
+        <span class="tab-warn num" x-show="reviewLoopNeedsAttentionCount > 0" :title="reviewLoopNeedsAttentionCount + ' 项需处理'" x-text="reviewLoopNeedsAttentionCount"></span>
       </button>
       <button class="tab" id="tab-board" :class="tab==='board' ? 'active' : ''" role="tab"
               aria-controls="panel-board" :aria-selected="tab==='board'" :tabindex="tab==='board' ? 0 : -1"
@@ -105,46 +104,10 @@
         <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>全局查找</span><kbd>⌘K</kbd>
       </button>
 
-      <!-- 看板：显示范围 Dropdown -->
-      <div class="dd" x-show="tab==='board'">
-        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-scope')"
-                @click="toggleMenu('hdr-scope')">
-          <span class="dd-label">显示</span>
-          <span class="dd-val" x-text="scopeLabel(statusScope)"></span>
-          <svg class="dd-caret"><use href="#i-chevron"/></svg>
-        </button>
-        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-scope')" x-cloak>
-          <template x-for="opt in [{v:'open',l:'进行中'},{v:'*',l:'全部'},{v:'closed',l:'已关闭'}]" :key="opt.v">
-            <button class="dd-item" type="button" role="option" :aria-selected="statusScope===opt.v"
-                    @click="pickMenu(() => onScopeChange(opt.v))">
-              <svg class="dd-check ic"><use href="#i-check"/></svg>
-              <span class="dd-item-text" x-text="opt.l"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- 看板（非进行中）：时间范围 Dropdown -->
-      <div class="dd" x-show="tab==='board' && statusScope!=='open'">
-        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-bdays')"
-                @click="toggleMenu('hdr-bdays')">
-          <span class="dd-label">范围</span>
-          <span class="dd-val" x-text="boardDaysLabel(boardDays)"></span>
-          <svg class="dd-caret"><use href="#i-chevron"/></svg>
-        </button>
-        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-bdays')" x-cloak>
-          <template x-for="opt in [{v:'30',l:'近 30 天'},{v:'90',l:'近 90 天'},{v:'180',l:'近 180 天'},{v:'all',l:'全部'}]" :key="opt.v">
-            <button class="dd-item" type="button" role="option" :aria-selected="boardDays===opt.v"
-                    @click="pickMenu(() => onBoardDaysChange(opt.v))">
-              <svg class="dd-check ic"><use href="#i-check"/></svg>
-              <span class="dd-item-text" x-text="opt.l"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <button class="icon-btn" type="button" title="重新同步" aria-label="重新同步" @click="refreshAll(true)" :disabled="syncing">
-        <svg class="ic" :class="syncing && 'spin'"><use href="#i-refresh"/></svg>
+      <button class="sync-pill" type="button" :title="syncDetailTitle" aria-label="重新同步"
+              @click="refreshAll(true)" :disabled="syncing">
+        <svg class="ic" :class="syncing && 'spin'" aria-hidden="true"><use href="#i-refresh"/></svg>
+        <span x-text="syncing ? '同步中' : (overview?.fetchedAt ? formatSyncTime(overview.fetchedAt) : '同步')"></span>
       </button>
       <div class="dd">
         <button class="icon-btn" type="button" aria-haspopup="dialog" aria-label="关于与状态"
@@ -156,7 +119,7 @@
           <div class="about-row"><span class="about-k">数据时间</span><span class="about-v num" x-text="footerSyncLabel"></span></div>
           <div class="about-row"><span class="about-k">缓存</span><span class="about-v">本地缓存 60s / MR 120s</span></div>
           <div class="about-row"><span class="about-k">自动同步</span><span class="about-v">每 5 分钟（页面可见时）</span></div>
-          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.24</span></div>
+          <div class="about-row"><span class="about-k">构建版本</span><span class="about-v mono">b1216.25</span></div>
           <button class="filter-chip about-keys" type="button" @click="closeMenu(); openShortcuts()">
             <kbd>?</kbd><span>键盘快捷键</span>
           </button>
@@ -190,7 +153,7 @@
             <svg class="ic"><use href="#i-search"/></svg>
             <label class="sr-only" for="wb-search-filter">搜索工作台事项</label>
             <input id="wb-search-filter" x-ref="wbSearchFilter" type="search" autocomplete="off"
-                   placeholder="搜索事项… (/)" x-model="wb.search"
+                   :placeholder="wb.narrowViewport ? '搜索事项…' : '搜索事项… (/)'" x-model="wb.search"
                    @keydown="clearSlashGuard()" @beforeinput="guardSlashBeforeInput($event)"
                    @input="guardSlashInput($event, 'wb.search')"
                    @keydown.escape="wb.search = ''">
@@ -272,7 +235,7 @@
                     aria-haspopup="dialog" aria-label="更多筛选与个人视图" title="筛选与视图"
                     :aria-expanded="isMenuOpen('wb-pop')" @click="toggleMenu('wb-pop')">
               <svg class="ic"><use href="#i-sliders"/></svg>
-              <span class="dd-val">视图</span>
+              <span class="dd-val">筛选与视图</span>
               <span class="dd-badge" x-show="wbExtraFilterCount > 0" x-text="wbExtraFilterCount"></span>
             </button>
             <div class="dd-popover" role="dialog" aria-label="筛选与视图" x-show="isMenuOpen('wb-pop')" x-cloak>
@@ -331,13 +294,64 @@
             </div>
           </div>
 
+          <div class="dd wb-mobile-filter">
+            <button class="filter-chip" type="button" :aria-expanded="isMenuOpen('wb-mobile-filter')"
+                    @click="toggleMenu('wb-mobile-filter')">
+              筛选<span x-show="wbMobileFilterCount > 0" x-text="' (' + wbMobileFilterCount + ')'"></span>
+            </button>
+            <div class="dd-popover" role="dialog" aria-label="筛选" x-show="isMenuOpen('wb-mobile-filter')" x-cloak>
+              <label class="wb-mobile-field">项目
+                <select class="lp-select" :value="wb.project" @change="wb.project = $event.target.value; wbChangeFilters(true)">
+                  <option value="">全部项目</option>
+                  <template x-for="project in wbProjects" :key="project.key">
+                    <option :value="project.key" x-text="project.label"></option>
+                  </template>
+                </select>
+              </label>
+              <label class="wb-mobile-field">版本
+                <select class="lp-select" :value="wb.version" @change="wb.version = $event.target.value; wbChangeFilters()">
+                  <option value="">全部版本</option>
+                  <template x-for="version in wbVersions" :key="version.key">
+                    <option :value="version.key" x-text="version.label"></option>
+                  </template>
+                </select>
+              </label>
+              <label class="wb-mobile-field">排序
+                <select class="lp-select" :value="wb.sort" @change="setWorkbenchSort($event.target.value)">
+                  <option value="urgency">紧急优先</option>
+                  <option value="due">截止日优先</option>
+                  <option value="priority">优先级从高到低</option>
+                  <option value="recent">最近更新</option>
+                </select>
+              </label>
+              <label class="wb-mobile-field">事项范围
+                <select class="lp-select" :value="wb.scope" @change="wb.scope = $event.target.value; wbChangeFilters()">
+                  <option value="all">全部事项</option>
+                  <option value="mine">Redmine 指派给我</option>
+                  <option value="followed">我关注</option>
+                </select>
+              </label>
+              <label class="wb-mobile-field" x-show="wb.config?.mrRolesAvailable">MR 角色
+                <select class="lp-select" :value="wb.role" @change="wb.role = $event.target.value; wbChangeFilters()">
+                  <option value="">全部角色</option>
+                  <template x-for="(label, role) in wbRoleLabels" :key="role">
+                    <option :value="role" x-text="label"></option>
+                  </template>
+                </select>
+              </label>
+              <div class="wb-actions">
+                <button class="filter-chip" type="button" @click="clearWorkbenchFilters(); closeMenu()">重置</button>
+                <button class="filter-chip" type="button" @click="closeMenu(); wb.section = wb.section === 'brief' ? 'queue' : 'brief'"
+                        x-text="wb.section === 'brief' ? '关闭变化简报' : '打开变化简报'"></button>
+              </div>
+            </div>
+          </div>
           <button class="filter-chip" type="button" x-show="wb.section === 'queue' && hasWorkbenchFilters" @click="clearWorkbenchFilters()">重置</button>
 
           <button type="button" class="filter-chip" :class="{ active: wb.section === 'brief' }"
                   :aria-pressed="wb.section === 'brief'"
                   @click="wb.section = wb.section === 'brief' ? 'queue' : 'brief'"
                   x-text="wb.section === 'brief' ? '返回队列' : '变化简报'"></button>
-          <span class="wb-sync" role="status" x-text="wb.loading ? (wb.remaining ? '核对 ' + wb.remaining : '同步中…') : wb.fetchedAt ? formatSyncTime(wb.fetchedAt) : ''"></span>
         </div>
       </div>
 
@@ -352,8 +366,8 @@
         </details>
       </template>
 
-      <template x-if="wb.section === 'queue'">
-        <div class="wb-layout">
+      <template x-if="wb.section === 'queue' || wb.section === 'brief'">
+        <div class="wb-layout" :class="{ 'wb-mobile-detail-open': wb.mobileDetailOpen }">
           <div class="wb-queue-pane">
             <p class="wb-muted wb-queue-empty" x-show="wb.loading && !wb.initialReady">正在同步事项…</p>
             <p class="wb-muted wb-queue-empty" x-show="!wb.loading && wbVisible.length === 0" x-text="wb.tags.length ? '所选标签下没有事项' : (wb.search.trim() ? '当前搜索没有匹配事项' : (wb.queue === 'waiting' ? '这里没有等待跟进的事项' : (wb.queue === 'done' ? '当前范围没有已完成事项' : '这里没有需要处理的事项')))"></p>
@@ -450,13 +464,14 @@
             <template x-for="entry in (wbActiveEntry ? [wbActiveEntry] : [])" :key="entry.key">
               <div class="wb-detail-shell">
                 <div class="wb-detail-bar">
+                  <button class="lp-btn wb-mobile-back" type="button" @click="closeWorkbenchMobileDetail()">← 返回列表</button>
                   <div class="wb-detail-reference">
                     <a class="wb-ref wb-ref-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
                        :title="entry.issue ? '在 Redmine 打开 ' + entry.label : '在 GitLab 打开 ' + entry.label" x-text="entry.label"></a>
                     <span class="wb-ref" x-show="!workbenchEntryUrl(entry)" x-text="entry.label"></span>
                   </div>
                   <div class="wb-actions">
-                    <a class="wb-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+                    <a class="wb-link wb-action-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
                     <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)" @click="toggleWorkbenchFollow(entry.ref)"
                             x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
                     <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制上下文</button>
@@ -496,18 +511,23 @@
                                 x-text="'指派 ' + entry.issue.assignee"></span>
                         </div>
                         <div class="wb-branch-pill" x-show="wbEntryBranch(entry)">
-                          <span class="wb-branch-chip">
-                            <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
-                            <code x-text="wbEntryBranch(entry)"></code>
-                            <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
-                          </span>
+                          <template x-for="br in (wb.branchExpanded ? wbEntryBranches(entry) : wbEntryBranches(entry).slice(0, 1))" :key="br">
+                            <span class="wb-branch-chip">
+                              <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                              <code x-text="br"></code>
+                              <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
+                            </span>
+                          </template>
+                          <button class="wb-mini-btn" type="button" x-show="wbEntryBranches(entry).length > 1"
+                                  @click="toggleEntryBranches()"
+                                  x-text="wb.branchExpanded ? '收起' : '+' + (wbEntryBranches(entry).length - 1)"></button>
                           <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue?.branch || entry.mrs[0]?.source_branch || '')">复制分支</button>
                         </div>
                       </div>
                     </template>
                   </header>
 
-                  <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
+                  <div class="wb-focus" x-show="wbShowFocus(entry)"
                        :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
                     <div class="wb-focus-main">
                       <div>
@@ -540,7 +560,7 @@
                         <header class="wb-mr-head">
                           <div class="wb-mr-ident">
                             <a class="wb-mr-iid mono" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="'!' + mr.iid"></a>
-                            <a class="wb-mr-title" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="mr.title" :title="mr.title"></a>
+                            <a class="wb-mr-title" x-show="Boolean(entry.issue)" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="mr.title" :title="mr.title"></a>
                           </div>
                           <div class="wb-mr-links">
                             <button class="wb-quiet-link" type="button" @click="onCiClick(mr)">CI</button>
@@ -612,6 +632,11 @@
                                     <a class="wb-loop-primary" x-show="!reviewLoopPrimaryLabel(reviewLoopItem(mr)) && Boolean(reviewLoopExternalActionLabel(reviewLoopItem(mr)))"
                                        :href="reviewLoopItem(mr)?.webUrl || mr.web_url" target="_blank" rel="noreferrer"
                                        x-text="reviewLoopExternalActionLabel(reviewLoopItem(mr)) + ' ↗'"></a>
+                                    <button class="lp-btn" type="button"
+                                            x-show="Boolean(reviewLoopSecondaryLabel(reviewLoopItem(mr)))"
+                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
+                                            @click="runReviewLoopSecondaryAction(reviewLoopItem(mr))"
+                                            x-text="reviewLoopSecondaryLabel(reviewLoopItem(mr))"></button>
                                     <details class="wb-loop-more">
                                       <summary class="wb-quiet-link" aria-label="更多操作">⋯</summary>
                                       <div class="wb-loop-more-menu">
@@ -753,7 +778,11 @@
                               <span class="wb-disc-author" x-text="discussion.isAiReview ? 'code-ai' : ('@' + (discussion.author || 'reviewer') + ' · 人类评审')"></span>
                               <span class="wb-disc-state" x-text="wbDiscussionLabel(discussion.state)"></span>
                             </span>
-                            <span class="wb-disc-body"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
+                            <span class="wb-disc-body" :class="{ 'is-clamped': discussion.truncated && !isDiscussionExpanded(discussion.id) }"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
+                            <span class="wb-quiet-link" role="button" tabindex="0" x-show="discussion.truncated"
+                                  @click.prevent.stop="toggleDiscussionExpanded(discussion.id)"
+                                  @keydown.enter.prevent.stop="toggleDiscussionExpanded(discussion.id)"
+                                  x-text="isDiscussionExpanded(discussion.id) ? '收起' : '展开全文'"></span>
                           </a>
                         </template>
                       </article>
@@ -828,8 +857,17 @@
         </div>
       </template>
 
-      <template x-if="wb.section === 'brief'">
-        <section class="wb-brief">
+      <!-- 变化简报：右侧抽屉（保留背后队列上下文） -->
+      <div class="drawer-overlay" x-show="wb.section === 'brief'" x-cloak @click.self="wb.section = 'queue'">
+        <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="变化简报">
+          <div class="drawer-bar">
+            <div class="wb-detail-reference"><span class="wb-ref">变化简报</span></div>
+            <div class="wb-actions">
+              <button class="modal-close" type="button" aria-label="关闭变化简报" @click="wb.section = 'queue'">×</button>
+            </div>
+          </div>
+          <div class="drawer-scroll">
+            <section class="wb-brief">
           <header class="wb-brief-head">
             <h2>变化简报</h2>
             <p class="wb-brief-scope"><span class="wb-muted">当前范围</span> <span x-text="wbBriefScopeText"></span></p>
@@ -853,7 +891,9 @@
             </div>
           </template>
         </section>
-      </template>
+          </div>
+        </aside>
+      </div>
     </main>
   </template>
 
@@ -864,10 +904,21 @@
         <div class="lp-head-main">
           <div class="lp-title-row">
             <h2>评审跟进</h2>
-            <span class="lp-runner-pill">
-              <span class="wb-loop-dot" :class="{ online: wb.reviewLoop.runner?.online && !wb.reviewLoop.runner?.paused, paused: wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused }" aria-hidden="true"></span>
-              <span x-text="wb.reviewLoop.runner?.online ? (wb.reviewLoop.runner?.paused ? 'Runner 已暂停接单' : 'Runner 在线') : 'Runner 离线'"></span>
-            </span>
+            <div class="dd">
+              <button class="lp-runner-pill" type="button" :aria-expanded="isMenuOpen('lp-runner')"
+                      :title="wb.reviewLoop.runner?.online ? '' : '查看启动 Runner 的命令'"
+                      @click="if (!wb.reviewLoop.runner?.online) toggleMenu('lp-runner')">
+                <span class="wb-loop-dot" :class="{ online: wb.reviewLoop.runner?.online && !wb.reviewLoop.runner?.paused, paused: wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.paused }" aria-hidden="true"></span>
+                <span x-text="wb.reviewLoop.runner?.online ? (wb.reviewLoop.runner?.paused ? 'Runner 已暂停接单' : 'Runner 在线') : 'Runner 离线'"></span>
+              </button>
+              <div class="dd-popover" role="dialog" aria-label="启动 Runner" x-show="isMenuOpen('lp-runner')" x-cloak>
+                <p class="wb-muted">本机 Runner 未上报心跳（最近 <span class="mono" x-text="wb.reviewLoop.runner?.lastSeenAt ? formatDateTime(wb.reviewLoop.runner.lastSeenAt) : '从未'"></span>）。在项目目录执行：</p>
+                <div class="wb-cmd-row"><code class="mono">bash runner-service.sh start</code><button class="wb-mini-btn" type="button" @click="copyWorkbenchText('bash runner-service.sh start')">复制</button></div>
+                <div class="wb-cmd-row"><code class="mono">bash runner-service.sh install</code><button class="wb-mini-btn" type="button" @click="copyWorkbenchText('bash runner-service.sh install')">复制</button></div>
+                <div class="wb-cmd-row"><code class="mono">node review-loop-runner.js</code><button class="wb-mini-btn" type="button" @click="copyWorkbenchText('node review-loop-runner.js')">复制</button></div>
+                <p class="wb-muted">首次使用需在项目目录创建 <code class="wb-inline-code">.runner.env</code>（REVIEW_LOOP_TOKEN / REVIEW_LOOP_URL）。</p>
+              </div>
+            </div>
             <span class="lp-meta" x-show="wb.reviewLoop.runner?.pid">PID <span class="mono" x-text="wb.reviewLoop.runner?.pid"></span></span>
             <span class="lp-meta" x-show="wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.startedAt">运行 <span x-text="formatRunnerUptime(wb.reviewLoop.runner?.startedAt)"></span></span>
             <span class="lp-meta" x-show="wb.reviewLoop.runner?.host" x-text="wb.reviewLoop.runner?.host"></span>
@@ -882,9 +933,6 @@
           </template>
         </div>
         <div class="lp-head-actions">
-          <button class="lp-btn lp-refresh" type="button" @click="loadReviewLoopState()">
-            <svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新</span>
-          </button>
           <button class="lp-btn" type="button" x-show="wb.reviewLoop.runner?.online" :disabled="wb.reviewLoop.controlBusy"
                   @click="toggleRunnerPaused()" x-text="wb.reviewLoop.runner?.paused ? '恢复接单' : '暂停接单'"></button>
           <button class="lp-btn" type="button" x-show="wb.reviewLoop.runner?.online && wb.reviewLoop.runner?.busyJobId"
@@ -897,15 +945,16 @@
 
       <p class="lp-error" x-show="wb.reviewLoop.error" x-text="wb.reviewLoop.error" role="alert"></p>
 
-      <div class="lp-layout">
+      <div class="lp-layout" :class="{ 'mobile-detail-open': wb.reviewLoop.mobileDetailOpen }">
         <aside class="lp-side">
           <div class="lp-filters" role="group" aria-label="评审跟进筛选">
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'all' }" @click="wb.reviewLoop.filter = 'all'">全部 <span class="num" x-text="reviewLoopCounts.all"></span></button>
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'attention' }" @click="wb.reviewLoop.filter = 'attention'">需处理 <span class="num" x-text="reviewLoopCounts.attention"></span></button>
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'active' }" @click="wb.reviewLoop.filter = 'active'">处理中 <span class="num" x-text="reviewLoopCounts.active"></span></button>
             <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'done' }" @click="wb.reviewLoop.filter = 'done'">已通过 <span class="num" x-text="reviewLoopCounts.done"></span></button>
+            <button class="lp-filter" type="button" :class="{ active: wb.reviewLoop.filter === 'paused' }" @click="wb.reviewLoop.filter = 'paused'">已暂停 <span class="num" x-text="reviewLoopCounts.paused"></span></button>
           </div>
-          <div class="lp-list" role="listbox" aria-label="评审跟进的 MR">
+          <div class="lp-list" role="listbox" aria-label="评审跟进的 MR" x-ref="lpList">
             <template x-for="item in reviewLoopPageList" :key="item.key">
               <button class="lp-row" type="button" role="option"
                       :class="{ selected: reviewLoopSelectedKey === item.key, 'is-done': reviewLoopBucket(item) === 'done' }"
@@ -943,7 +992,7 @@
               <p x-show="!reviewLoopList.length">还没有开启评审跟进的 MR</p>
             </div>
           </div>
-          <details class="lp-settings" x-init="$el.open = !wb.reviewLoop.loaded">
+          <details class="lp-settings">
             <summary>默认模型</summary>
             <div class="wb-loop-field">
               <label for="wb-loop-default-runner">默认 AI 工具</label>
@@ -971,15 +1020,16 @@
               </select>
             </div>
             <div class="lp-head-actions" style="margin-top: 8px">
-              <button class="lp-btn primary" type="button" @click="saveReviewLoopSettings()">保存设置</button>
+              <button class="lp-btn primary" type="button" :disabled="!reviewLoopSettingsDirty" @click="saveReviewLoopSettings()">保存设置</button>
             </div>
           </details>
         </aside>
 
         <section class="lp-detail" x-ref="lpDetail" aria-label="评审跟进详情">
           <template x-if="reviewLoopSelectedItem">
-            <div class="lp-detail-inner">
+            <div class="lp-detail-inner" x-effect="reviewLoopSelectedItem && ensureReviewLoopDiscussions(reviewLoopSelectedItem)">
               <header class="lp-detail-head">
+                <button class="lp-btn wb-mobile-back" type="button" @click="closeReviewLoopMobileDetail()">← 返回列表</button>
                 <div class="lp-detail-title">
                   <h3 class="lp-detail-subject">
                     <a class="lp-title-link" x-show="reviewLoopSelectedItem.webUrl" :href="reviewLoopSelectedItem.webUrl" target="_blank" rel="noreferrer" title="打开 MR ↗"
@@ -1051,7 +1101,59 @@
                   <a class="lp-btn primary" x-show="!reviewLoopPrimaryLabel(reviewLoopSelectedItem) && Boolean(reviewLoopExternalActionLabel(reviewLoopSelectedItem))"
                      :href="reviewLoopSelectedItem.webUrl || '#'" target="_blank" rel="noreferrer"
                      x-text="reviewLoopExternalActionLabel(reviewLoopSelectedItem) + ' ↗'"></a>
+                  <button class="lp-btn" type="button"
+                          x-show="Boolean(reviewLoopSecondaryLabel(reviewLoopSelectedItem))"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key])"
+                          @click="runReviewLoopSecondaryAction(reviewLoopSelectedItem)"
+                          x-text="reviewLoopSecondaryLabel(reviewLoopSelectedItem)"></button>
                 </div>
+              </div>
+
+              <div class="lp-evidence" x-show="['paused_human','paused_dirty_worktree','ci_failed','ai_review_failed'].includes(reviewLoopSelectedItem.status)">
+                <template x-if="reviewLoopSelectedItem.status === 'paused_human'">
+                  <div class="lp-evidence-block">
+                    <p class="lp-evidence-title">待处理人类评论
+                      <span class="lp-muted" x-show="reviewLoopHumanDiscussions(reviewLoopSelectedItem)?.length"
+                            x-text="'· 已选 ' + reviewLoopHumanSelectedIds(reviewLoopSelectedItem).length + ' / ' + reviewLoopHumanDiscussions(reviewLoopSelectedItem).length"></span>
+                    </p>
+                    <p class="lp-muted" x-show="wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]">加载评论中…</p>
+                    <p class="lp-action-reason" x-show="wb.discussionErrors[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]"
+                       x-text="wb.discussionErrors[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]"></p>
+                    <template x-for="d in (reviewLoopHumanDiscussions(reviewLoopSelectedItem) || [])" :key="d.discussionId || d.id">
+                      <label class="lp-evidence-row">
+                        <input type="checkbox" :checked="reviewLoopHumanSelectedIds(reviewLoopSelectedItem).includes(d.discussionId || String(d.id))"
+                               @change="toggleReviewLoopHumanPick(reviewLoopSelectedItem, d.discussionId || String(d.id))">
+                        <span class="lp-evidence-author mono" x-text="'@' + (d.author || 'reviewer')"></span>
+                        <span class="lp-evidence-text" x-text="d.excerpt"></span>
+                      </label>
+                    </template>
+                    <p class="lp-muted" x-show="(reviewLoopHumanDiscussions(reviewLoopSelectedItem) || []).length === 0 && !wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]">
+                      暂无人类评论，可重新检查或到 MR 查看
+                    </p>
+                    <p class="lp-muted" x-show="Number(reviewLoopSelectedItem.diagnostics?.discussions?.aiCount || 0) > 0"
+                       x-text="'另有 ' + (reviewLoopSelectedItem.diagnostics?.discussions?.aiCount || 0) + ' 条 AI 评论将自动处理'"></p>
+                  </div>
+                </template>
+                <template x-if="reviewLoopSelectedItem.status === 'paused_dirty_worktree'">
+                  <div class="lp-evidence-block">
+                    <p class="lp-evidence-title">未提交改动（预览）</p>
+                    <template x-for="line in reviewLoopDirtyPreviewLines(reviewLoopSelectedItem)" :key="line">
+                      <p class="lp-evidence-file mono" x-text="line"></p>
+                    </template>
+                    <p class="lp-muted">最多显示 6 项；完整清单见终端清理命令。</p>
+                  </div>
+                </template>
+                <template x-if="reviewLoopSelectedItem.status === 'ci_failed' || reviewLoopSelectedItem.status === 'ai_review_failed'">
+                  <div class="lp-evidence-block">
+                    <p class="lp-evidence-title" x-text="reviewLoopSelectedItem.status === 'ci_failed' ? '失败 Job' : 'AI 审查 Job'"></p>
+                    <p class="lp-evidence-file">
+                      <span x-text="reviewLoopFailureJobText(reviewLoopSelectedItem)"></span>
+                      <a class="wb-link" x-show="reviewLoopFailureJobUrl(reviewLoopSelectedItem)" :href="reviewLoopFailureJobUrl(reviewLoopSelectedItem)" target="_blank" rel="noreferrer"> 查看 ↗</a>
+                    </p>
+                    <pre class="lp-evidence-tail mono" x-show="reviewLoopSelectedItem.diagnostics?.coreCi?.failedJobTail"
+                         x-text="reviewLoopSelectedItem.diagnostics?.coreCi?.failedJobTail"></pre>
+                  </div>
+                </template>
               </div>
 
               <p class="lp-error" x-show="wb.reviewLoop.itemErrors[reviewLoopSelectedItem.key]"
@@ -1104,8 +1206,6 @@
 
               <div class="lp-latest" x-show="!reviewLoopSelectedItem.activeRun && (reviewLoopSelectedItem.runs || []).length">
                 <div class="lp-latest-line">
-                  <span class="lp-run-status" :data-tone="reviewLoopRunStatusTone(reviewLoopSelectedItem.runs?.[0]?.resultStatus)"
-                        x-text="reviewLoopRunStatusLabel(reviewLoopSelectedItem.runs?.[0]?.resultStatus)"></span>
                   <span class="lp-muted" x-text="reviewLoopRunSummary(reviewLoopSelectedItem.runs?.[0])"></span>
                   <span class="lp-checked" x-show="reviewLoopSelectedItem.lastCheckedAt" x-text="'检查于 ' + formatDateTime(reviewLoopSelectedItem.lastCheckedAt)"></span>
                 </div>
@@ -1174,6 +1274,7 @@
             <div class="lp-empty-card" x-show="!reviewLoopList.length">
               <strong>还没有开启评审跟进的 MR</strong>
               <p class="lp-muted">在工作台的 MR 卡片上点「开启跟进」，它会检查评审与 CI、修改代码、回复讨论，直到通过。</p>
+              <button class="lp-btn primary" type="button" @click="goWorkbenchPickMr()">前往工作台选择 MR →</button>
             </div>
           </div>
         </section>
@@ -1186,7 +1287,7 @@
     <div class="stats-bar">
       <div class="stat-hero">
         <span class="num" x-text="overview.total"></span>
-        <span class="label" x-text="statusScope==='open' ? '进行中' : (statusScope==='closed' ? '已关闭' : '总计')"></span>
+        <span class="label" x-text="statusScope==='open' ? '未关闭' : (statusScope==='closed' ? '已关闭' : '总计')"></span>
       </div>
       <div class="stat-group">
         <template x-for="(count, st) in board.statusCounts" :key="st">
@@ -1211,7 +1312,6 @@
           </template>
         </div>
       </div>
-      <span class="sync-note" x-text="syncLabel"></span>
     </div>
   </template>
 
@@ -1227,11 +1327,97 @@
   <!-- ══ 工具栏（仅看板）══ -->
   <template x-if="tab === 'board' && Boolean(overview)">
     <div class="toolbar">
+      <div class="dd brd-mobile-filter">
+        <button class="filter-chip" type="button" :aria-expanded="isMenuOpen('brd-mobile-filter')"
+                @click="toggleMenu('brd-mobile-filter')">
+          筛选<span x-show="brdMobileFilterCount > 0" x-text="' (' + brdMobileFilterCount + ')'"></span>
+        </button>
+        <div class="dd-popover" role="dialog" aria-label="看板筛选" x-show="isMenuOpen('brd-mobile-filter')" x-cloak>
+          <label class="wb-mobile-field">显示范围
+            <select class="lp-select" :value="statusScope" @change="onScopeChange($event.target.value)">
+              <option value="open">未关闭</option>
+              <option value="*">全部</option>
+              <option value="closed">已关闭</option>
+            </select>
+          </label>
+          <label class="wb-mobile-field" x-show="statusScope!=='open'">时间范围
+            <select class="lp-select" :value="boardDays" @change="onBoardDaysChange($event.target.value)">
+              <option value="30">近 30 天</option>
+              <option value="90">近 90 天</option>
+              <option value="180">近 180 天</option>
+              <option value="all">全部</option>
+            </select>
+          </label>
+          <label class="wb-mobile-field">项目
+            <select class="lp-select" :value="filterProject" @change="filterProject = $event.target.value">
+              <option value="">全部项目</option>
+              <template x-for="project in board.projects" :key="project.key">
+                <option :value="project.key" x-text="project.name"></option>
+              </template>
+            </select>
+          </label>
+          <label class="wb-mobile-field">排序
+            <select class="lp-select" :value="sortBy" @change="onSortChange($event.target.value)">
+              <option value="recent">最近更新</option>
+              <option value="due">截止日优先</option>
+              <option value="priority">优先级从高到低</option>
+            </select>
+          </label>
+          <label class="wb-mobile-field">类型
+            <select class="lp-select" :value="filterTracker" @change="filterTracker = $event.target.value">
+              <option value="*">全部</option>
+              <template x-for="tr in Object.keys(overview?.trackerCount || {})" :key="tr">
+                <option :value="tr" x-text="tr"></option>
+              </template>
+            </select>
+          </label>
+          <div class="wb-actions">
+            <button class="filter-chip" type="button" @click="clearBoardFilters(); closeMenu()">重置全部</button>
+          </div>
+        </div>
+      </div>
+      <div class="dd">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-scope')"
+                @click="toggleMenu('hdr-scope')">
+          <span class="dd-label">显示</span>
+          <span class="dd-val" x-text="scopeLabel(statusScope)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-scope')" x-cloak>
+          <template x-for="opt in [{v:'open',l:'未关闭'},{v:'*',l:'全部'},{v:'closed',l:'已关闭'}]" :key="opt.v">
+            <button class="dd-item" type="button" role="option" :aria-selected="statusScope===opt.v"
+                    @click="pickMenu(() => onScopeChange(opt.v))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="opt.l"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <!-- 看板（非进行中）：时间范围 Dropdown -->
+      <div class="dd" x-show="statusScope!=='open'">
+        <button class="dd-trigger" type="button" aria-haspopup="listbox" :aria-expanded="isMenuOpen('hdr-bdays')"
+                @click="toggleMenu('hdr-bdays')">
+          <span class="dd-label">范围</span>
+          <span class="dd-val" x-text="boardDaysLabel(boardDays)"></span>
+          <svg class="dd-caret"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="dd-menu dd-right" role="listbox" x-show="isMenuOpen('hdr-bdays')" x-cloak>
+          <template x-for="opt in [{v:'30',l:'近 30 天'},{v:'90',l:'近 90 天'},{v:'180',l:'近 180 天'},{v:'all',l:'全部'}]" :key="opt.v">
+            <button class="dd-item" type="button" role="option" :aria-selected="boardDays===opt.v"
+                    @click="pickMenu(() => onBoardDaysChange(opt.v))">
+              <svg class="dd-check ic"><use href="#i-check"/></svg>
+              <span class="dd-item-text" x-text="opt.l"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
       <div class="search-box">
         <svg class="ic"><use href="#i-search"/></svg>
         <label class="sr-only" for="search-input">搜索编号或标题</label>
         <input id="search-input" x-ref="search" type="search" autocomplete="off"
-               placeholder="搜索编号或标题…（按 / 聚焦）" x-model="search"
+               :placeholder="wb.narrowViewport ? '搜索编号或标题…' : '搜索编号或标题…（按 / 聚焦）'" x-model="search"
                @keydown="clearSlashGuard()" @beforeinput="guardSlashBeforeInput($event)"
                @input="guardSlashInput($event, 'search'); filteredCollapsed={}"
                @keydown.escape="clearSearch()">
@@ -1250,7 +1436,7 @@
           <button class="dd-item" type="button" role="option" :aria-selected="!filterProject"
                   @click="pickMenu(() => { filterProject = ''; })">
             <svg class="dd-check ic"><use href="#i-check"/></svg>
-            <span class="dd-item-text">所有项目</span>
+            <span class="dd-item-text">全部项目</span>
           </button>
           <template x-for="project in board.projects" :key="project.key">
             <button class="dd-item" type="button" role="option" :aria-selected="filterProject===project.key"
@@ -1351,7 +1537,13 @@
 
         <!-- 版本区块：按状态分组的单列表格 -->
         <template x-if="overview">
-          <template x-for="group in board.groups" :key="group.key">
+          <div class="board-body">
+            <div class="board-head-wrap" aria-hidden="true">
+              <div class="board-row board-row-head">
+                <span>类型</span><span>主题</span><span>优先级</span><span>截止</span><span>进度</span><span>更新</span><span>MR</span>
+              </div>
+            </div>
+            <template x-for="group in board.groups" :key="group.key">
             <section class="version-block">
               <h2>
                 <button class="version-head" :class="isVersionCollapsed(group) ? 'collapsed' : ''" type="button"
@@ -1365,9 +1557,6 @@
               <div class="version-body" x-show="!isVersionCollapsed(group)" x-collapse>
                 <template x-if="!isVersionCollapsed(group)">
                   <div class="board-groups">
-                    <div class="board-row board-row-head" aria-hidden="true">
-                      <span>类型</span><span>主题</span><span>优先级</span><span>截止</span><span>进度</span><span>更新</span><span>MR</span>
-                    </div>
                     <template x-for="(issues, statusName) in group.statuses" :key="statusName">
                       <div class="board-group" :class="'st-' + statusName.replace(/\s+/g,'-')">
                         <button class="board-group-head" type="button"
@@ -1392,7 +1581,7 @@
                                 <a class="board-issue-no mono" :href="issue.url" target="_blank" rel="noreferrer"
                                    title="打开 Redmine ↗" x-text="'#' + issue.id" @click.stop></a>
                                 <button type="button" class="issue-subject-btn" @click="openDrawer(issue)" x-text="issue.subject"></button>
-                                <span class="wb-note-chip board-project-chip" x-show="issue.project && (group.name === '（无版本）' || !group.project)"
+                                <span class="wb-note-chip board-project-chip" x-show="issue.project && (group.name === '未规划版本' || !group.project)"
                                       :title="issue.project" x-text="issue.project"></span>
                                 <button class="card-wb-btn" type="button" x-show="hasWorkbench" title="在工作台查看"
                                         aria-label="在工作台查看" @click.stop="openIssueInWorkbench(issue)">
@@ -1433,7 +1622,7 @@
                                   </span>
                                 </template>
                                 <button class="mr-chip mr-more" type="button"
-                                        x-show="mrExpanded[issue.id] || mrsFor(issue).length > 4"
+                                        x-show="mrExpanded[issue.id] || mrsFor(issue).length > 2"
                                         @click.stop="toggleMrExpand(issue)"
                                         :title="mrExpanded[issue.id] ? '收起' : '展开其余 ' + hiddenMrCount(issue) + ' 个 MR'"
                                         x-text="mrExpanded[issue.id] ? '收起' : '+' + hiddenMrCount(issue)"></button>
@@ -1448,6 +1637,7 @@
               </div>
             </section>
           </template>
+          </div>
         </template>
 
         <!-- 空状态 -->
@@ -1483,23 +1673,20 @@
               <a class="wb-ref wb-ref-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer"
                  :title="entry.issue ? '在 Redmine 打开 ' + entry.label : '在 GitLab 打开 ' + entry.label" x-text="entry.label"></a>
               <span class="wb-ref" x-show="!workbenchEntryUrl(entry)" x-text="entry.label"></span>
-              <span class="wb-status-pill" x-show="entry.issue && entry.status"
-                    :class="issueStatusClass(entry.issue?.status)">
-                <span class="wb-tone-dot" aria-hidden="true"></span>
-                <span x-text="entry.status"></span>
-              </span>
-              <span class="wb-tag" x-show="entry.mrs[0] && !entry.issue" x-text="entry.mrs[0] && !entry.issue ? mrLabel(entry.mrs[0]) : ''"></span>
-              <span class="wb-note-chip" x-show="entry.project" x-text="entry.project"></span>
-              <span class="wb-version-chip" x-show="entry.version" x-text="entry.version"></span>
             </div>
             <div class="wb-actions">
-              <a class="wb-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
+              <a class="wb-link wb-action-link" x-show="workbenchEntryUrl(entry)" :href="workbenchEntryUrl(entry)" target="_blank" rel="noreferrer" x-text="entry.issue ? '打开 Redmine' : '打开 GitLab'"></a>
               <button class="filter-chip" type="button" x-show="hasWorkbench && entry.issue"
                       @click="openIssueInWorkbench(entry.issue)">在工作台打开</button>
-              <button class="filter-chip" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)"
-                      @click="toggleWorkbenchFollow(entry.ref)"
-                      x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
-              <button class="filter-chip" type="button" @click="copyWorkbenchContext(entry)">复制上下文</button>
+              <details class="wb-loop-more">
+                <summary class="wb-quiet-link" aria-label="更多操作" title="更多操作">⋯</summary>
+                <div class="wb-loop-more-menu">
+                  <button class="wb-quiet-link" type="button" :aria-pressed="isWorkbenchFollowed(entry.ref)"
+                          @click="toggleWorkbenchFollow(entry.ref)"
+                          x-text="isWorkbenchFollowed(entry.ref) ? '取消关注' : '关注'"></button>
+                  <button class="wb-quiet-link" type="button" @click="copyWorkbenchContext(entry)">复制上下文</button>
+                </div>
+              </details>
               <button class="modal-close" type="button" aria-label="关闭详情抽屉" @click="closeDrawer()">×</button>
             </div>
           </div>
@@ -1538,18 +1725,23 @@
                           x-text="'指派 ' + entry.issue.assignee"></span>
                   </div>
                   <div class="wb-branch-pill" x-show="wbEntryBranch(entry)">
-                    <span class="wb-branch-chip">
-                      <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
-                      <code x-text="wbEntryBranch(entry)"></code>
-                      <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
-                    </span>
+                    <template x-for="br in (wb.branchExpanded ? wbEntryBranches(entry) : wbEntryBranches(entry).slice(0, 1))" :key="br">
+                      <span class="wb-branch-chip">
+                        <svg class="ic ic-s" aria-hidden="true"><use href="#i-mr"/></svg>
+                        <code x-text="br"></code>
+                        <span class="wb-branch-target mono" x-show="wbEntryTargetBranch(entry)" x-text="'→ ' + wbEntryTargetBranch(entry)"></span>
+                      </span>
+                    </template>
+                    <button class="wb-mini-btn" type="button" x-show="wbEntryBranches(entry).length > 1"
+                            @click="toggleEntryBranches()"
+                            x-text="wb.branchExpanded ? '收起' : '+' + (wbEntryBranches(entry).length - 1)"></button>
                     <button class="wb-mini-btn" type="button" @click="copyWorkbenchText(entry.issue?.branch || entry.mrs[0]?.source_branch || '')">复制分支</button>
                   </div>
                 </div>
               </template>
             </header>
 
-            <div class="wb-focus" x-show="entry.actions.length || entry.waits.length"
+            <div class="wb-focus" x-show="wbShowFocus(entry)"
                  :data-tone="entry.urgency >= 3 ? 'danger' : entry.group === 'waiting' ? 'waiting' : 'attention'">
               <div class="wb-focus-main">
                 <div>
@@ -1576,7 +1768,7 @@
                         <header class="wb-mr-head">
                           <div class="wb-mr-ident">
                             <a class="wb-mr-iid mono" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="'!' + mr.iid"></a>
-                            <a class="wb-mr-title" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="mr.title" :title="mr.title"></a>
+                            <a class="wb-mr-title" x-show="Boolean(entry.issue)" :href="mr.web_url" target="_blank" rel="noreferrer" x-text="mr.title" :title="mr.title"></a>
                           </div>
                           <div class="wb-mr-links">
                             <button class="wb-quiet-link" type="button" @click="onCiClick(mr)">CI</button>
@@ -1648,6 +1840,11 @@
                                     <a class="wb-loop-primary" x-show="!reviewLoopPrimaryLabel(reviewLoopItem(mr)) && Boolean(reviewLoopExternalActionLabel(reviewLoopItem(mr)))"
                                        :href="reviewLoopItem(mr)?.webUrl || mr.web_url" target="_blank" rel="noreferrer"
                                        x-text="reviewLoopExternalActionLabel(reviewLoopItem(mr)) + ' ↗'"></a>
+                                    <button class="lp-btn" type="button"
+                                            x-show="Boolean(reviewLoopSecondaryLabel(reviewLoopItem(mr)))"
+                                            :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)])"
+                                            @click="runReviewLoopSecondaryAction(reviewLoopItem(mr))"
+                                            x-text="reviewLoopSecondaryLabel(reviewLoopItem(mr))"></button>
                                     <details class="wb-loop-more">
                                       <summary class="wb-quiet-link" aria-label="更多操作">⋯</summary>
                                       <div class="wb-loop-more-menu">
@@ -1789,7 +1986,11 @@
                               <span class="wb-disc-author" x-text="discussion.isAiReview ? 'code-ai' : ('@' + (discussion.author || 'reviewer') + ' · 人类评审')"></span>
                               <span class="wb-disc-state" x-text="wbDiscussionLabel(discussion.state)"></span>
                             </span>
-                            <span class="wb-disc-body"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
+                            <span class="wb-disc-body" :class="{ 'is-clamped': discussion.truncated && !isDiscussionExpanded(discussion.id) }"><template x-for="(seg, idx) in parseDiscussionSegments(discussion.excerpt)" :key="'f-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><br x-show="seg.type === 'br'"><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></span>
+                            <span class="wb-quiet-link" role="button" tabindex="0" x-show="discussion.truncated"
+                                  @click.prevent.stop="toggleDiscussionExpanded(discussion.id)"
+                                  @keydown.enter.prevent.stop="toggleDiscussionExpanded(discussion.id)"
+                                  x-text="isDiscussionExpanded(discussion.id) ? '收起' : '展开全文'"></span>
                           </a>
                         </template>
                       </article>
@@ -1919,13 +2120,6 @@
     </div>
   </div>
 
-  <!-- ══ 页脚 ══ -->
-  <footer class="footer">
-    <span class="footer-sync" :title="footerSyncTitle">数据截止 <span class="num" x-text="footerSyncLabel"></span></span>
-    <button class="footer-refresh" type="button" @click="refreshAll(true)" :disabled="syncing" title="立即重新同步">
-      <svg class="ic" :class="syncing && 'spin'" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
-    </button>
-  </footer>
 </div>
 
 <div class="wb-overlay" x-show="wb.searchOpen" x-cloak @click.self="closeWorkbenchSearch()">
@@ -1938,18 +2132,62 @@
              x-ref="wbSearchInput" x-model="wb.query" @input="clearWorkbenchLookup()" autocomplete="off"
              aria-label="查找工单或 MR" placeholder="编号、标题、分支或链接"
              @keydown.down.prevent="shiftWorkbenchSearch(1)" @keydown.up.prevent="shiftWorkbenchSearch(-1)"
-             @keydown.enter="if (!$event.isComposing) { $event.preventDefault(); submitWorkbenchSearch() }">
+             @keydown.enter="if (!$event.isComposing) { $event.preventDefault(); if ($event.metaKey || $event.ctrlKey) openWorkbenchResultExternal(wbSearchMatches[wb.searchIndex]); else submitWorkbenchSearch() }">
       <button class="filter-chip" type="button" @click="closeWorkbenchSearch()">关闭</button>
     </div>
     <div class="wb-results" id="wb-search-results" role="listbox" aria-label="查找结果">
-      <template x-for="(result, index) in wbSearchMatches" :key="result.key">
-        <button class="wb-result" type="button" role="option" :id="'wb-result-' + index"
-                :aria-selected="index === wb.searchIndex" @mouseenter="wb.searchIndex = index" @click="openWorkbenchResult(result)">
-          <span class="wb-ref" x-text="result.label"></span><span class="wb-result-copy">
-            <span x-text="result.title"></span>
-            <span class="wb-muted" x-text="[result.project, result.item.version, result.item.source_branch || result.item.branch].filter(Boolean).join(' · ')"></span>
-          </span>
-        </button>
+      <template x-if="!wb.query.trim()">
+        <div>
+          <template x-if="wbSearchRecent.length">
+            <div>
+              <p class="wb-palette-group">最近查看</p>
+              <template x-for="(result, index) in wbSearchRecent" :key="'recent-' + result.key">
+                <button class="wb-result" type="button" role="option" :id="'wb-result-' + index"
+                        :aria-selected="index === wb.searchIndex" @mouseenter="wb.searchIndex = index" @click="openWorkbenchResult(result)">
+                  <span class="wb-kind-tag" x-text="wbResultKindLabel(result)"></span>
+                  <span class="wb-tone-dot" :data-tone="wbResultTone(result)" aria-hidden="true"></span>
+                  <span class="wb-ref" x-text="result.label"></span>
+                  <span class="wb-result-copy">
+                    <span x-text="result.title"></span>
+                    <span class="wb-muted" x-text="result.project"></span>
+                  </span>
+                </button>
+              </template>
+            </div>
+          </template>
+          <template x-if="wbSearchTodo.length">
+            <div>
+              <p class="wb-palette-group">待我处理</p>
+              <template x-for="(result, index) in wbSearchTodo" :key="'todo-' + result.key">
+                <button class="wb-result" type="button" role="option" :id="'wb-result-' + index"
+                        :aria-selected="false" @click="openWorkbenchResult(result)">
+                  <span class="wb-kind-tag" x-text="wbResultKindLabel(result)"></span>
+                  <span class="wb-tone-dot" :data-tone="wbResultTone(result)" aria-hidden="true"></span>
+                  <span class="wb-ref" x-text="result.label"></span>
+                  <span class="wb-result-copy">
+                    <span x-text="result.title"></span>
+                    <span class="wb-muted" x-text="result.project"></span>
+                  </span>
+                </button>
+              </template>
+            </div>
+          </template>
+        </div>
+      </template>
+      <template x-if="wb.query.trim()">
+        <div>
+          <template x-for="(result, index) in wbSearchMatches" :key="result.key">
+            <button class="wb-result" type="button" role="option" :id="'wb-result-' + index"
+                    :aria-selected="index === wb.searchIndex" @mouseenter="wb.searchIndex = index" @click="openWorkbenchResult(result)">
+              <span class="wb-kind-tag" x-text="wbResultKindLabel(result)"></span>
+              <span class="wb-tone-dot" :data-tone="wbResultTone(result)" aria-hidden="true"></span>
+              <span class="wb-ref" x-text="result.label"></span><span class="wb-result-copy">
+                <span x-text="result.title"></span>
+                <span class="wb-muted" x-text="[result.project, result.item.version, result.item.source_branch || result.item.branch].filter(Boolean).join(' · ')"></span>
+              </span>
+            </button>
+          </template>
+        </div>
       </template>
     </div>
     <div class="wb-palette-footer">
@@ -1958,6 +2196,7 @@
       <p class="wb-muted" x-show="!wb.searchBusy && !wb.searchError && wb.query.trim() && !wbSearchMatches.length">
         当前数据没有匹配项。可尝试输入工单编号、完整链接或项目路径!编号。
       </p>
+      <p class="wb-muted wb-palette-hint">↑↓ 移动 · ↵ 在工作台打开 · ⌘↵ 打开外部链接 · Esc 关闭</p>
       <button class="filter-chip" type="button" x-show="wbCanLookup" :disabled="wb.searchBusy" @click="lookupWorkbenchSearch()">查询源系统</button>
     </div>
   </section>

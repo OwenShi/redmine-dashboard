@@ -222,7 +222,7 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 
 /* ════════════ 统计条（紧凑控制带）════════════ */
 .stats-bar {
-  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  display: flex; gap: 8px; flex-wrap: nowrap; align-items: center;
   padding: 14px 0 12px;
 }
 .stat-hero {
@@ -232,7 +232,8 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 }
 .stat-hero .num { font-family: var(--mono); font-size: 20px; font-weight: 600; line-height: 1.1; color: var(--text); }
 .stat-hero .label { font-size: 12px; color: var(--dim); }
-.stat-group { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.stat-group { display: flex; gap: 5px; flex-wrap: nowrap; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.stat-group::-webkit-scrollbar { display: none; }
 .stat-chip {
   display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 10px;
   border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface);
@@ -244,7 +245,7 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 .stat-chip b { color: var(--text); font-weight: 600; }
 .stat-chip .num { font-family: var(--mono); color: var(--text); font-weight: 600; }
 .stat-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--st-new)); flex-shrink: 0; }
-.stat-side { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.stat-side { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
 .stat-chip .ic { width: 12px; height: 12px; }
 .sync-note { color: var(--mute); font-size: 12px; font-family: var(--mono); white-space: nowrap; }
 
@@ -321,7 +322,7 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 .board-group-head {
   width: 100%; display: flex; align-items: center; gap: 8px; min-height: 36px;
   padding: 6px 12px; border: 0; background: var(--surface-2); cursor: pointer;
-  color: var(--dim); text-align: left; font-size: 12px; font-weight: 700; letter-spacing: 0.03em;
+  color: var(--dim); text-align: left; font-size: 12px; font-weight: 600; letter-spacing: 0.03em;
   transition: color 0.15s, background 0.15s;
 }
 .board-group-head:hover { color: var(--text); background: var(--surface-3); }
@@ -363,8 +364,6 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 }
 .board-subject .issue-subject-btn:hover { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); }
 .board-subject .issue-id { margin-left: 0; flex-shrink: 0; }
-.board-subject .card-wb-btn { opacity: 0.7; }
-.board-row:hover .card-wb-btn { opacity: 1; }
 .board-prio .prio, .board-prio .prio-muted { font-size: 12px; }
 .board-due .due { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); }
 .board-due .due .ic { width: 11px; height: 11px; }
@@ -413,9 +412,9 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
   width: 24px; height: 24px; padding: 0;
   border: 1px solid transparent; border-radius: 6px;
   background: transparent; color: var(--mute); cursor: pointer; flex-shrink: 0;
-  opacity: 0.72; transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s;
+  opacity: 0; transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s;
 }
-.issue-card:hover .card-wb-btn { opacity: 1; }
+.board-row:hover .card-wb-btn, .board-row:focus-within .card-wb-btn { opacity: 1; }
 .card-wb-btn:hover {
   color: var(--text); border-color: var(--line); background: var(--surface-2); opacity: 1;
 }
@@ -513,7 +512,7 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
 .ci-btn {
   position: relative; z-index: 1;
   display: inline-flex; align-items: center; gap: 3px; min-width: 27px; padding: 3px 7px;
-  border: 0; border-left: 1px solid var(--line); background: transparent;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent;
   font-family: var(--mono); font-size: 12px; color: var(--mute); cursor: pointer;
   transition: color 0.15s, background 0.15s;
 }
@@ -749,30 +748,20 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
   .board-row-head { display: none; }
   .board-rows { overflow-x: visible; }
   .board-rows .board-row.issue-card {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "tracker . updated"
-      "subject subject subject"
-      "priority due progress"
-      "mrs mrs mrs";
-    align-items: center;
-    column-gap: 10px;
-    row-gap: 5px;
+    display: flex; flex-wrap: wrap; align-items: center;
+    column-gap: 10px; row-gap: 5px;
     min-height: 0;
     padding: 10px 12px;
   }
-  .board-rows .board-tracker { grid-area: tracker; justify-self: start; }
-  .board-rows .board-updated { grid-area: updated; justify-self: end; white-space: nowrap; }
-  .board-rows .board-subject { grid-area: subject; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
-  .board-rows .board-prio { grid-area: priority; justify-self: start; }
-  .board-rows .board-due { grid-area: due; justify-self: start; }
-  .board-rows .board-progress { grid-area: progress; justify-self: end; min-width: 72px; }
+  .board-rows .board-tracker { order: 1; }
+  .board-rows .board-updated { order: 2; margin-left: auto; white-space: nowrap; }
+  .board-rows .board-subject { order: 3; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
+  .board-rows .board-prio, .board-rows .board-due, .board-rows .board-progress { order: 4; }
   .board-rows .board-progress .progress { flex: 0 1 48px; min-width: 28px; }
-  .board-rows .board-mrs { grid-area: mrs; flex-wrap: wrap; gap: 5px; }
+  .board-rows .board-mrs { order: 5; flex: 1 1 100%; flex-wrap: wrap; gap: 5px; }
   .board-rows .board-issue-no { order: 1; font-size: 12px; }
   .board-rows .board-project-chip { order: 2; }
-  .board-rows .board-subject .card-wb-btn { order: 3; margin-left: auto; width: 30px; height: 30px; opacity: .78; }
+  .board-rows .board-subject .card-wb-btn { display: none; }
   .board-rows .board-subject .issue-subject-btn {
     order: 4;
     flex: 1 1 100%;
@@ -790,9 +779,9 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
   }
   .board-rows .tracker-tag { padding: 1px 4px; }
   .board-rows .mr-chip { max-width: 100%; }
-  .board-rows .mr-main { min-height: 34px; padding: 5px 8px; }
-  .board-rows .ci-btn { min-height: 34px; padding: 5px 8px; }
-  .board-rows .mr-chip.mr-more { min-height: 34px; padding: 5px 9px; }
+  .board-rows .mr-main { min-height: 36px; padding: 5px 8px; }
+  .board-rows .ci-btn { min-height: 36px; padding: 5px 8px; }
+  .board-rows .mr-chip.mr-more { min-height: 36px; padding: 5px 9px; }
   .board-group-head { min-height: 42px; padding: 8px 12px; }
   .version-body { padding: 2px 0 16px; }
 }
@@ -893,7 +882,7 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
   .wb-filter-selection { gap: 6px; }
   .version-head { flex-wrap: wrap; gap: 6px 8px; padding: 12px 0 9px; }
   .version-head .chev { flex: none; }
-  .v-name { flex: 1 1 120px; min-width: 0; max-width: 100%; font-size: 13px; }
+  .v-name { flex: 0 1 auto; width: fit-content; min-width: 0; max-width: 65%; font-size: 13px; }
   .project-label { flex: 0 1 auto; max-width: 46%; }
   .v-count { flex: none; }
   .board-groups { gap: 12px; }
@@ -996,4 +985,24 @@ button.mr-chip.mr-more:hover { color: var(--text); border-color: var(--line); }
   .board-rows .board-row.issue-card { padding: 10px 12px; }
   .board-rows .board-subject .issue-subject-btn { font-size: 15px; font-weight: 500; }
   .board-rows .board-prio { min-height: 0; }
+}
+
+/* ── v3 P2：看板移动端筛选收纳 ── */
+.brd-mobile-filter { display: none; }
+@media (max-width: 700px) {
+  .toolbar > .dd:not(.brd-mobile-filter), .toolbar > .filter-group { display: none; }
+  .toolbar > .brd-mobile-filter { display: block; flex: 0 0 auto; order: 2; }
+  .toolbar > .search-box { order: 1; flex: 1 1 100%; }
+  .toolbar > .toolbar-meta { order: 3; }
+}
+
+/* ── v3 P2：看板单列 sticky 表头 ── */
+.board-head-wrap {
+  position: sticky; top: 52px; z-index: 20;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-soft);
+}
+.board-head-wrap .board-row-head { border-top: 0; }
+@media (max-width: 900px) {
+  .board-head-wrap { display: none; }
 }

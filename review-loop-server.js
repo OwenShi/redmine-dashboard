@@ -231,6 +231,7 @@ function createReviewLoopApi(deps = {}) {
     gitlabGet,
     gitlabGetPages,
     gitlabPut,
+    gitlabGetText,
     sendJson,
     redmineGetIssueSummary,
     auth: injectedAuth,
@@ -252,6 +253,7 @@ function createReviewLoopApi(deps = {}) {
   const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 10);
   const issueCache = new Map();
   const issueInFlight = new Map();
+  const jobTailCache = new Map();
   const ISSUE_CACHE_TTL = Math.max(20, Number(issueCacheTtl) || 60_000);
 
   function rememberIssueOnItems(id, summary) {
@@ -477,6 +479,7 @@ function createReviewLoopApi(deps = {}) {
       command: shortText(extra.command || active.command, 500),
       logPath: shortText(extra.logPath || active.logPath, 300),
       dirtyAfter: Boolean(extra.dirtyAfter),
+      dirtyFiles: Array.isArray(extra.dirtyFiles) ? extra.dirtyFiles.slice(0, 20).map((line) => shortText(line, 200)).filter(Boolean) : [],
       changedFiles: sanitizeChangedFiles(extra.changedFiles),
       diffStat: shortText(extra.diffStat, 200),
       commits: sanitizeRunCommits(extra.commits),
@@ -695,7 +698,24 @@ function createReviewLoopApi(deps = {}) {
     return true;
   }
 
-  async function evaluateManagedMr(entry, { forceDispatch = false, fixHumanComments = false } = {}) {
+  async function fetchFailedJobTail(projectId, jobId) {
+    if (!gitlabAvailable || typeof gitlabGetText !== 'function' || !jobId) return '';
+    const cacheKey = String(projectId) + ':' + String(jobId);
+    const cached = jobTailCache.get(cacheKey);
+    if (cached && cached.expiresAt > now()) return cached.text;
+    try {
+      const trace = await gitlabGetText(`/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}/trace`);
+      const lines = String(trace || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const tail = lines.slice(-3).join('\n').slice(0, 300);
+      jobTailCache.set(cacheKey, { text: tail, expiresAt: now() + 60_000 });
+      return tail;
+    } catch {
+      jobTailCache.set(cacheKey, { text: '', expiresAt: now() + 60_000 });
+      return '';
+    }
+  }
+
+  async function evaluateManagedMr(entry, { forceDispatch = false, fixHumanComments = false, humanDiscussionIds = null } = {}) {
     if (!entry) return null;
     if (applyTimedOutRunningJob(entry)) {
       saveState();
@@ -746,7 +766,7 @@ function createReviewLoopApi(deps = {}) {
       entry.pendingJob = null;
       entry.diagnostics = null;
       entry.blockers = [];
-      entry.lastReason = `MR 已处于 ${mr.state} 状态，已停止托管`;
+      entry.lastReason = `MR 已处于 ${mr.state} 状态，已停止跟进`;
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -870,11 +890,15 @@ function createReviewLoopApi(deps = {}) {
     }
     const humanAuthors = [...new Set(stats.humanItems.map((item) => item.author).filter(Boolean))];
 
+    const failedJobId = pipelineFailedJob?.id || null;
+    const failedJobTail = failedJobId ? await fetchFailedJobTail(entry.projectId, failedJobId) : '';
     entry.diagnostics = {
       coreCi: {
         status: pipelineFailedJob ? 'failed' : coreStatus,
         failedJobName: pipelineFailedJob?.name || '',
         failedJobUrl: pipelineFailedJob?.web_url || '',
+        failedJobId,
+        failedJobTail,
       },
       aiReviewJob: {
         status: aiReviewSkipped ? 'skipped_draft' : (webAiReview?.status || 'none'),
@@ -949,7 +973,7 @@ function createReviewLoopApi(deps = {}) {
         severity: 'attention',
         title: 'Draft MR 已被 draft-gate 跳过 AI 审查',
         url: entry.webUrl || '',
-        hint: '去掉 Draft 标记并触发新流水线后继续自动收敛',
+        hint: '去掉 Draft 标记并触发新流水线后继续跟进',
       });
     }
     if (discussionsAvailable && stats.humanItems.length > 0) {
@@ -969,7 +993,7 @@ function createReviewLoopApi(deps = {}) {
     if (entry.draft) {
       entry.status = 'paused_draft';
       entry.pendingJob = null;
-      entry.lastReason = 'MR 仍为 Draft，已暂停自动收敛；移除 Draft 标记后会自动继续';
+      entry.lastReason = 'MR 仍为 Draft，已暂停跟进；移除 Draft 标记后会自动继续';
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -979,7 +1003,7 @@ function createReviewLoopApi(deps = {}) {
     if (mergeConflict) {
       entry.status = 'paused_conflict';
       entry.pendingJob = null;
-      entry.lastReason = `${conflictTitle}，已暂停自动收敛；解决后自动继续`;
+      entry.lastReason = `${conflictTitle}，已暂停跟进；解决后自动继续`;
       entry.updatedAt = stamp;
       saveState();
       return entry;
@@ -1057,7 +1081,11 @@ function createReviewLoopApi(deps = {}) {
 
     if (fixHumanComments) {
       const snapshot = analyzeDiscussions(discussions, userId, aiUser);
-      const targets = batchTargetsFromStats(snapshot);
+      const picked = Array.isArray(humanDiscussionIds) && humanDiscussionIds.length
+        ? new Set(humanDiscussionIds.map((v) => String(v || '').trim()).filter(Boolean))
+        : null;
+      const humanItems = picked ? snapshot.humanItems.filter((item) => picked.has(item.discussionId)) : snapshot.humanItems;
+      const targets = batchTargetsFromStats({ ...snapshot, humanItems });
       if (targets.length) {
         const jobId = 'job-' + crypto.randomUUID().slice(0, 12);
         const runner = normalizeRunner(entry.runner, defaultRunner);
@@ -1359,11 +1387,11 @@ function createReviewLoopApi(deps = {}) {
           entry.worktreeCleanRequest = null;
           if (entry.status !== 'running') {
             entry.status = 'disabled';
-            entry.lastReason = '已手动暂停托管';
+            entry.lastReason = '已手动暂停跟进';
           }
         } else if (entry.status === 'disabled') {
           entry.status = 'watching';
-          entry.lastReason = '已启用托管，正在检查状态';
+          entry.lastReason = '已开启跟进，正在检查状态';
         }
       }
       entry.updatedAt = stamp;
@@ -1374,7 +1402,7 @@ function createReviewLoopApi(deps = {}) {
         if (body.asyncEvaluate === true) {
           entry.status = 'watching';
           entry.lastError = '';
-          entry.lastReason = '已开启托管，正在检查 CI 与讨论状态…';
+          entry.lastReason = '已开启跟进，正在检查 CI 与讨论状态…';
           saveState();
           Promise.resolve().then(() => withKeyLock(entry.key, async () => {
             if (!state.items[entry.key]) return;
@@ -1403,7 +1431,7 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/run-now') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       if (entry.status === 'running') {
         return sendJson(res, 409, { error: '该 MR 正在由 Runner 执行中' });
       }
@@ -1421,16 +1449,24 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/human-batch/fix') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
-      if (!entry.enabled) return sendJson(res, 400, { error: '托管已暂停，请先恢复托管' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
+      if (!entry.enabled) return sendJson(res, 400, { error: '跟进已暂停，请先恢复跟进' });
       if (['running', 'queued'].includes(entry.status)) {
         return sendJson(res, 409, { error: '该 MR 正在执行任务，请稍后再试' });
       }
       if (entry.status !== 'paused_human') {
         return sendJson(res, 409, { error: '当前没有可修复的未解决评论批次' });
       }
+      let humanDiscussionIds = null;
+      if (body.discussionIds !== undefined) {
+        if (!Array.isArray(body.discussionIds) || !body.discussionIds.length
+          || body.discussionIds.some((v) => typeof v !== 'string' || !v.trim())) {
+          return sendJson(res, 400, { error: 'discussionIds 需要是非空的评论 ID 数组' });
+        }
+        humanDiscussionIds = body.discussionIds;
+      }
       try {
-        await evaluateManagedMr(entry, { fixHumanComments: true });
+        await evaluateManagedMr(entry, { fixHumanComments: true, humanDiscussionIds });
       } catch (err) {
         entry.lastError = err.message;
         entry.updatedAt = new Date(now()).toISOString();
@@ -1450,7 +1486,7 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/reset') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       if (entry.status === 'running') {
         return sendJson(res, 409, { error: '该 MR 正在运行中，请等待当前轮结束' });
       }
@@ -1466,7 +1502,7 @@ function createReviewLoopApi(deps = {}) {
       entry.worktreeCleanRequest = null;
       entry.lastError = '';
       entry.status = 'watching';
-      entry.lastReason = '已重置轮次并恢复托管';
+      entry.lastReason = '已重置轮次并恢复跟进';
       entry.updatedAt = new Date(now()).toISOString();
       saveState();
       if (body.skipEvaluate !== true) {
@@ -1483,13 +1519,13 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/prepare') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       if (entry.status === 'running') {
         return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要准备 worktree' });
       }
       const branch = String(entry.sourceBranch || '').trim();
       if (!branch) {
-        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+        return sendJson(res, 400, { error: '该跟进项缺少源分支信息，请先点击「立即检查」刷新后重试' });
       }
       const stamp = new Date(now()).toISOString();
       const requestedAt = Date.parse(entry.worktreeRequest?.requestedAt || '') || 0;
@@ -1512,13 +1548,13 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/sync') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       if (entry.status === 'running') {
         return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要同步 worktree' });
       }
       const branch = String(entry.sourceBranch || '').trim();
       if (!branch) {
-        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+        return sendJson(res, 400, { error: '该跟进项缺少源分支信息，请先点击「立即检查」刷新后重试' });
       }
       const stamp = new Date(now()).toISOString();
       const requestedAt = Date.parse(entry.worktreeSyncRequest?.requestedAt || '') || 0;
@@ -1541,13 +1577,13 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/clean') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       if (entry.status === 'running') {
         return sendJson(res, 409, { error: '该 MR 正在运行中，暂不需要清理 worktree' });
       }
       const branch = String(entry.sourceBranch || '').trim();
       if (!branch) {
-        return sendJson(res, 400, { error: '该托管项缺少源分支信息，请先点击「立即检查」刷新后重试' });
+        return sendJson(res, 400, { error: '该跟进项缺少源分支信息，请先点击「立即检查」刷新后重试' });
       }
       if (entry.status !== 'paused_dirty_worktree' && !/存在未提交改动/.test(String(entry.lastReason || ''))) {
         return sendJson(res, 409, { error: '当前不需要清理 worktree（仅 worktree 有未提交改动时可清理）' });
@@ -1570,8 +1606,8 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/discussions/resolve') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
-      if (!entry.enabled) return sendJson(res, 400, { error: '托管已暂停，请先恢复托管' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
+      if (!entry.enabled) return sendJson(res, 400, { error: '跟进已暂停，请先恢复跟进' });
       if (['running', 'queued'].includes(entry.status)) {
         return sendJson(res, 409, { error: '该 MR 正在执行任务，请稍后再试' });
       }
@@ -1625,7 +1661,7 @@ function createReviewLoopApi(deps = {}) {
 
     if (req.method === 'DELETE' && pathname === '/api/review-loop/watch') {
       const key = normalizeMrKey(url.searchParams.get('key'));
-      if (!key || !state.items[key]) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!key || !state.items[key]) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       delete state.items[key];
       saveState();
       return sendJson(res, 200, { ok: true, state: buildPublicState() });
@@ -1813,7 +1849,7 @@ function createReviewLoopApi(deps = {}) {
           target.status = nextStatus;
           if (nextStatus === 'closed') target.enabled = false;
           target.lastReason = nextStatus === 'closed'
-            ? 'MR 已关闭，已取消评论批次并停止托管'
+            ? 'MR 已关闭，已取消评论批次并停止跟进'
             : `当前评论批次已取消（${reason}），请重新确认后点击修复`;
           target.updatedAt = stamp;
           saveState();
@@ -1989,7 +2025,7 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-result') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       const requestId = String(body.requestId || '');
       if (!entry.worktreeRequest || entry.worktreeRequest.id !== requestId) {
         return sendJson(res, 200, { ok: true, ignored: true });
@@ -2023,7 +2059,7 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-sync-result') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       const requestId = String(body.requestId || '');
       if (!entry.worktreeSyncRequest || entry.worktreeSyncRequest.id !== requestId) {
         return sendJson(res, 200, { ok: true, ignored: true });
@@ -2058,7 +2094,7 @@ function createReviewLoopApi(deps = {}) {
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/worktree-clean-result') {
       const key = normalizeMrKey(body.key);
       const entry = state.items[key];
-      if (!entry) return sendJson(res, 404, { error: '未找到该托管 MR' });
+      if (!entry) return sendJson(res, 404, { error: '未找到该跟进 MR' });
       const requestId = String(body.requestId || '');
       if (!entry.worktreeCleanRequest || entry.worktreeCleanRequest.id !== requestId) {
         return sendJson(res, 200, { ok: true, ignored: true });

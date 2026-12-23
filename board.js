@@ -131,6 +131,7 @@ function dashboard() {
 
     async init() {
       if (location.protocol === 'file:') return;
+      if (typeof this.initNarrowViewport === 'function') this.initNarrowViewport();
       try { if (typeof localStorage !== 'undefined') localStorage.removeItem('rb_review_loop_token'); } catch {}
       const auth = await this.fetchAuthStatus();
       if (auth) {
@@ -354,11 +355,19 @@ function dashboard() {
 
     refreshAll(force) {
       if (this.syncing) return;
-      if (this.tab === 'workbench') return this.refreshWorkbench(force);
-      if (this.tab === 'loop') return this.loadReviewLoopState();
+      if (this.tab === 'workbench') {
+        this.refreshWorkbench(force);
+        if (this.hasWorkbench) this.loadReviewLoopState();
+        return;
+      }
       this.loadMrs(force);
       if (this.hasWorkbench) this.loadReviewLoopState();
       this.loadOverview(force);
+    },
+    get syncDetailTitle() {
+      const t = (v) => (v ? this.formatSyncTime(v) : '—');
+      return 'Redmine ' + t(this.overview?.fetchedAt) + ' · GitLab ' + t(this.mrStatus?.fetchedAt)
+        + ' · Runner ' + t(this.wb?.reviewLoop?.runner?.lastSeenAt);
     },
 
     onScopeChange(scope) {
@@ -500,8 +509,12 @@ function dashboard() {
       }
     },
 
+    get brdMobileFilterCount() {
+      return [this.statusScope !== 'open', this.boardDays !== '90', Boolean(this.filterProject),
+        this.filterTracker !== '*', Boolean(this.filterStatus), Boolean(this.filterAttention), Boolean(this.search)].filter(Boolean).length;
+    },
     scopeLabel(s) {
-      return ({ open: '进行中', '*': '全部', closed: '已关闭' })[s] || s;
+      return ({ open: '未关闭', '*': '全部', closed: '已关闭' })[s] || s;
     },
     boardDaysLabel(d) {
       return ({ '30': '近 30 天', '90': '近 90 天', '180': '近 180 天', all: '全部' })[String(d)] || '近 90 天';
@@ -521,8 +534,8 @@ function dashboard() {
       return this.wbVersions.find((v) => v.key === this.wb.version)?.label || '全部版本';
     },
     get boardProjectLabel() {
-      if (!this.filterProject) return '所有项目';
-      return this.board.projects.find((p) => p.key === this.filterProject)?.name || '所有项目';
+      if (!this.filterProject) return '全部项目';
+      return this.board.projects.find((p) => p.key === this.filterProject)?.name || '全部项目';
     },
 
     // ── 侧滑详情抽屉（看板）──
@@ -713,8 +726,8 @@ function dashboard() {
         }
         return { ...group, statuses: orderedStatuses };
       }).sort((a, b) => {
-        const aNoVer = a.name === '（无版本）' ? 1 : 0;
-        const bNoVer = b.name === '（无版本）' ? 1 : 0;
+        const aNoVer = a.name === '未规划版本' ? 1 : 0;
+        const bNoVer = b.name === '未规划版本' ? 1 : 0;
         return aNoVer - bNoVer;
       });
 
@@ -817,7 +830,7 @@ function dashboard() {
     },
     // 卡片默认只展示前 4 个（opened 优先），+N 展开——大父任务可能挂几十个 MR
     visibleMrs(issue) {
-      const limit = this.mrExpanded[issue.id] ? 200 : 4;
+      const limit = this.mrExpanded[issue.id] ? 200 : 2;
       return this.mrsFor(issue).slice(0, limit);
     },
     hiddenMrCount(issue) {
@@ -1007,17 +1020,23 @@ function dashboard() {
     isOpenTask(issue) {
       return this.statusScope !== 'closed' && (issue.is_closed === false || (issue.is_closed == null && this.statusScope === 'open'));
     },
+    isOverdueCandidate(issue) {
+      const status = String(issue?.status || '');
+      if (/^closed$/i.test(status)) return false;
+      if (/^resolved$/i.test(status) && Number(issue?.done_ratio || 0) >= 100) return false;
+      return true;
+    },
     dueClass(issue) {
-      if (!this.isOpenTask(issue)) return '';
+      if (!this.isOverdueCandidate(issue)) return '';
       const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return '';
+      if (days < 0) return 'due-overdue';
       if (days <= 7) return 'due-soon';
       return '';
     },
     formatDueDate(issue) {
-      if (!this.isOpenTask(issue)) return issue.due_date;
+      if (!this.isOverdueCandidate(issue)) return issue.due_date;
       const days = this.daysUntilDue(issue.due_date);
-      if (days < 0) return issue.due_date;
+      if (days < 0) return `${issue.due_date} · 逾期 ${Math.abs(days)} 天`;
       if (days === 0) return '今天到期';
       if (days === 1) return '明天到期';
       if (days <= 7) return `${days} 天后到期`;

@@ -36,7 +36,7 @@ const {
   summarizeDirtyEntries,
   gitDirtyStatus,
 } = require('../review-loop-runner');
-const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand } = require('../workbench');
+const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -2811,5 +2811,63 @@ test('Runner 日志按数量与天数清理，保留最新文件且忽略非日�
     assert.equal(fs.existsSync(path.join(dir, 'mr-5-newest.log')), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reviewLoopBucketOf：需处理 / 处理中 / 已通过 / 已暂停 分桶单一来源', () => {
+  assert.equal(reviewLoopBucketOf({ status: 'converged' }), 'done');
+  assert.equal(reviewLoopBucketOf({ status: 'closed' }), 'done');
+  assert.equal(reviewLoopBucketOf({ status: 'disabled' }), 'paused');
+  assert.equal(reviewLoopBucketOf({ status: 'paused_cancelled' }), 'paused');
+  assert.equal(reviewLoopBucketOf({ status: 'paused_human' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'paused_conflict' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'ci_failed' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'ai_review_failed' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'paused_draft' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'waiting_review', lastReason: '当前提交已处理过' }), 'attention');
+  assert.equal(reviewLoopBucketOf({ status: 'waiting_review', lastReason: '等待下一轮复核' }), 'active');
+  assert.equal(reviewLoopBucketOf({ status: 'running' }), 'active');
+  assert.equal(reviewLoopBucketOf({ status: 'watching', lastError: '拉取失败' }), 'attention');
+  assert.equal(reviewLoopBucketOf({}), 'active');
+});
+
+test('人工评论批次修复：discussionIds 只提交选中的评论；空数组 400', async () => {
+  const h = createHarness();
+  try {
+    const auth = { 'x-review-loop-token': 'secret-token' };
+    h.mockState.discussions = [
+      {
+        id: 'disc-human-1',
+        notes: [{ id: 201, system: false, resolvable: true, resolved: false, author: { id: 99, username: 'zhixin' }, body: '这里逻辑不对' }],
+      },
+      {
+        id: 'disc-human-2',
+        notes: [{ id: 202, system: false, resolvable: true, resolved: false, author: { id: 98, username: 'weibt' }, body: '这里缺少边界判断' }],
+      },
+    ];
+    h.mockState.mr.blocking_discussions_resolved = false;
+    await h.call({ method: 'POST', urlPath: '/api/review-loop/watch', headers: auth, body: { projectId: 23, iid: 40907, enabled: true } });
+
+    const bad = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth,
+      body: { key: '23!40907', discussionIds: [] },
+    });
+    assert.equal(bad.statusCode, 400);
+
+    const badType = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth,
+      body: { key: '23!40907', discussionIds: 'disc-human-1' },
+    });
+    assert.equal(badType.statusCode, 400);
+
+    const started = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/human-batch/fix', headers: auth,
+      body: { key: '23!40907', discussionIds: ['disc-human-2'] },
+    });
+    assert.equal(started.statusCode, 200);
+    assert.deepEqual(started.body.item.pendingJob.targetDiscussions, ['disc-human-2']);
+    assert.equal(started.body.item.humanBatch.count, 1);
+  } finally {
+    h.cleanup();
   }
 });

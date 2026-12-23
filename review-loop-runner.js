@@ -663,6 +663,39 @@ async function syncWorktreeToRemote(worktreePath, sourceBranch) {
   }
 }
 
+function pruneRunnerLogs(logDir, { maxFiles = 200, maxAgeDays = 14, now = () => Date.now() } = {}) {
+  const files = [];
+  let names;
+  try {
+    names = fs.readdirSync(logDir);
+  } catch {
+    return { removed: 0 };
+  }
+  for (const name of names) {
+    if (!/^mr-.*\.log$/.test(name)) continue;
+    const full = path.join(logDir, name);
+    try {
+      const stat = fs.statSync(full);
+      if (stat.isFile()) files.push({ full, mtimeMs: stat.mtimeMs });
+    } catch {}
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const maxAgeMs = Math.max(0, Number(maxAgeDays) || 0) * 24 * 60 * 60 * 1000;
+  const nowMs = now();
+  let removed = 0;
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    const tooMany = i >= maxFiles;
+    const tooOld = maxAgeMs > 0 && nowMs - file.mtimeMs > maxAgeMs;
+    if (!tooMany && !tooOld) continue;
+    try {
+      fs.unlinkSync(file.full);
+      removed += 1;
+    } catch {}
+  }
+  return { removed };
+}
+
 function stripTerminalControls(value) {
   return String(value ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
 }
@@ -1261,6 +1294,10 @@ async function startRunner() {
   };
   const logDir = path.join(os.homedir(), '.local', 'state', 'mr-review-loop', 'logs');
   fs.mkdirSync(logDir, { recursive: true });
+  pruneRunnerLogs(logDir, {
+    maxFiles: Number(process.env.RUNNER_LOG_MAX_FILES) || 200,
+    maxAgeDays: Number(process.env.RUNNER_LOG_RETENTION_DAYS) || 14,
+  });
 
   console.log(`[runner] 已启动 ${runnerName} -> ${dashboardUrl}`);
   console.log(`[runner] 监控仓库: ${repos.join(', ')}`);
@@ -1689,6 +1726,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  pruneRunnerLogs,
   parseEnvFile,
   detectCli,
   buildChildEnv,

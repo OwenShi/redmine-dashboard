@@ -1,5 +1,7 @@
 'use strict';
 
+if (location.protocol === 'file:') document.documentElement.classList.add('local-file');
+
 const STATUS_ORDER = [
   'reopened',
   'in progress',
@@ -71,6 +73,8 @@ function dashboard() {
     // ── 数据 ──
     hasWorkbench,
     tab: hasWorkbench ? 'workbench' : 'board',
+    auth: { enabled: false, authenticated: false, checked: false, busy: false, error: '' },
+    login: { password: '' },
     viewRequests: {
       board: { id: 0, loading: false, syncing: false, error: '' },
     },
@@ -127,6 +131,30 @@ function dashboard() {
 
     async init() {
       if (location.protocol === 'file:') return;
+      try { if (typeof localStorage !== 'undefined') localStorage.removeItem('rb_review_loop_token'); } catch {}
+      const auth = await this.fetchAuthStatus();
+      if (auth) {
+        this.auth = { enabled: Boolean(auth.authEnabled), authenticated: Boolean(auth.authenticated), checked: true, busy: false, error: '' };
+      } else {
+        this.auth = { enabled: true, authenticated: false, checked: true, busy: false, error: '' };
+      }
+      if (!this.auth.authenticated) {
+        return;
+      }
+      await this.bootstrap();
+    },
+
+    async fetchAuthStatus() {
+      try {
+        const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    },
+
+    async bootstrap() {
       this.api('/api/user').then((u) => { this.user = u; }).catch(() => {});
       const config = await this.api('/api/workbench/config').catch(() => null);
       if (config) {
@@ -137,11 +165,52 @@ function dashboard() {
       this.applyUrlState();
       this._urlReady = true;
       this.refreshAll(false);
-      window.addEventListener('popstate', () => this.applyUrlState(true));
-      // 自动同步：每 5 分钟，仅页面可见时
-      setInterval(() => {
-        if (document.visibilityState === 'visible') this.refreshAll(false);
-      }, 300000);
+      if (!this._popListenerBound) {
+        this._popListenerBound = true;
+        window.addEventListener('popstate', () => this.applyUrlState(true));
+        // 自动同步：每 5 分钟，仅页面可见时
+        setInterval(() => {
+          if (this.auth.authenticated && document.visibilityState === 'visible') this.refreshAll(false);
+        }, 300000);
+      }
+    },
+
+    handleAuthRequired(message = '') {
+      clearTimeout(this._reviewLoopTimer);
+      this._reviewLoopCachedState = null;
+      this.auth = { ...this.auth, checked: true, authenticated: false, error: message || '' };
+      this.login.password = '';
+    },
+
+    async submitLogin() {
+      const password = String(this.login.password || '');
+      if (this.auth.busy) return;
+      this.auth.busy = true;
+      this.auth.error = '';
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '登录失败');
+        this.login.password = '';
+        this.auth = { enabled: true, authenticated: true, checked: true, busy: false, error: '' };
+        await this.bootstrap();
+      } catch (err) {
+        this.auth.error = err.message || '登录失败';
+      } finally {
+        this.auth.busy = false;
+      }
+    },
+
+    async logout() {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch {}
+      this.handleAuthRequired();
     },
 
     buildUrlQuery() {
@@ -316,9 +385,19 @@ function dashboard() {
     },
 
     async api(path, options) {
-      const res = await fetch(path, options);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+      const res = await fetch(path, { credentials: 'same-origin', ...(options || {}) });
+      if (res.status === 401) {
+        this.handleAuthRequired();
+        const err = new Error('未登录或会话已过期');
+        err.status = 401;
+        throw err;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data.error || 'HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
       return data;
     },
 
@@ -915,6 +994,9 @@ function dashboard() {
     },
     isHighPriority(priority) {
       return priorityWeight(priority) >= 3;
+    },
+    isDefaultPriority(priority) {
+      return !priority || priorityWeight(priority) === 2;
     },
     openUrl(url) { if (url) window.open(url, '_blank', 'noreferrer'); },
 

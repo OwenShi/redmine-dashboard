@@ -1,7 +1,7 @@
 'use strict';
 
 const WORKBENCH_STORAGE = 'rb_workbench_v1';
-const REVIEW_LOOP_TOKEN_KEY = 'rb_review_loop_token';
+const LEGACY_REVIEW_LOOP_TOKEN_KEY = 'rb_review_loop_token';
 const REVIEW_LOOP_RUNNER_KEY = 'rb_review_loop_runner';
 const REVIEW_LOOP_MODEL_AGY_KEY = 'rb_review_loop_model_agy';
 const REVIEW_LOOP_MODEL_CLAUDE_KEY = 'rb_review_loop_model_claude';
@@ -12,17 +12,17 @@ const REVIEW_LOOP_CLAUDE_FALLBACK_MODELS = [
 ];
 const REVIEW_LOOP_POLL_ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting_ci', 'waiting_pipeline', 'watching']);
 const REVIEW_LOOP_STATUS_META = {
-  watching: { label: '托管巡检中', tone: 'waiting' },
+  watching: { label: '跟进巡检中', tone: 'waiting' },
   waiting_pipeline: { label: '等待创建流水线', tone: 'waiting' },
   waiting_ci: { label: 'AI 审查 / CI 运行中', tone: 'waiting' },
   waiting_review: { label: '已回复，等待复核', tone: 'waiting' },
   queued: { label: '已入队，等待 Runner', tone: 'attention' },
   running: { label: 'Runner 处理中', tone: 'attention' },
-  converged: { label: 'AI Review 已收敛', tone: 'good' },
+  converged: { label: '已通过', tone: 'good' },
   paused_draft: { label: 'Draft 跳过，请去掉 Draft', tone: 'attention' },
   paused_conflict: { label: '合并冲突，已暂停', tone: 'attention' },
   paused_human: { label: '含人类评论，已暂停', tone: 'danger' },
-  paused_rebutted: { label: '纯反驳已回复，待人工确认', tone: 'attention' },
+  paused_rebutted: { label: '已回复说明不改，待确认', tone: 'attention' },
   paused_confirm_resolve: { label: '复审已结束，讨论待确认关闭', tone: 'attention' },
   paused_max_rounds: { label: '已达轮数上限，已暂停', tone: 'danger' },
   paused_no_worktree: { label: '缺少 worktree，请准备', tone: 'attention' },
@@ -33,7 +33,7 @@ const REVIEW_LOOP_STATUS_META = {
   paused_timeout: { label: 'Runner 超时未回报', tone: 'danger' },
   ci_failed: { label: '代码 CI 失败，已暂停', tone: 'danger' },
   ai_review_failed: { label: 'AI 审查异常，已暂停', tone: 'attention' },
-  disabled: { label: '托管已暂停', tone: 'neutral' },
+  disabled: { label: '跟进已暂停', tone: 'neutral' },
   closed: { label: 'MR 已结束', tone: 'neutral' },
 };
 const STALE_DRAFT_DAYS = 14;
@@ -54,7 +54,7 @@ function worktreeCleanCommand(lastReason, sourceBranch) {
   return lines.join('\n');
 }
 
-// 自动收敛轮询合并：响应里某条暂时缺 issue（缓存过期/上游抖动）时沿用上次的工单主题，
+// 评审跟进轮询合并：响应里某条暂时缺 issue（缓存过期/上游抖动）时沿用上次的工单主题，
 // 避免左栏标题先从工单主题回退成 MR 标题、下个周期再切回来造成闪烁。
 function mergeReviewLoopItems(previousItems, nextItems) {
   const previous = previousItems || {};
@@ -93,7 +93,7 @@ const WORKBENCH_TAGS = {
   draft: { label: 'Draft 待转正式', tone: 'attention' },
   draftCi: { label: 'Draft CI 失败', tone: 'attention' },
   draftConflict: { label: 'Draft 冲突', tone: 'neutral' },
-  aiLoop: { label: 'AI 托管', tone: 'waiting' },
+  aiLoop: { label: 'AI 跟进', tone: 'waiting' },
   task: { label: '待推进', tone: 'neutral' },
   running: { label: 'CI 运行中', tone: 'waiting' },
   merge: { label: '待合入', tone: 'waiting' },
@@ -415,8 +415,6 @@ function workbench() {
       reviewLoop: {
         loaded: false,
         fetchedAt: '',
-        tokenConfigured: false,
-        writeAllowed: false,
         defaultRunner: 'agy',
         defaultMaxRounds: 10,
         aiUser: 'code-ai',
@@ -429,8 +427,6 @@ function workbench() {
         error: '',
         filter: 'all',
         selectedKey: '',
-        settingsOpen: false,
-        tokenInput: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_TOKEN_KEY)) || '',
         defaultRunnerChoice: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_RUNNER_KEY)) || '',
         defaultModels: {
           agy: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_MODEL_AGY_KEY)) || '',
@@ -485,7 +481,7 @@ function workbench() {
         : { worktrees: [], errors: [] });
       const rolesPromise = configPromise.then((settings) => settings.mrRolesAvailable
         ? this.api('/api/workbench/mr-roles' + (force ? '?force=1' : '')) : { entries: [], failedRoles: [] });
-      // 自动收敛状态独立轮询，不阻塞队列渲染
+      // 评审跟进状态独立轮询，不阻塞队列渲染
       this.loadReviewLoopState();
       try {
         // 首屏只等待快源：config / worktrees / 参与 MR / 近 14 天工单 / MR 列表
@@ -980,6 +976,22 @@ function workbench() {
       return null;
     },
     toggleWorkbenchQueue(key) { this.wb.expanded[key] = !this.wb.expanded[key]; },
+    get wbActiveQueueGroup() {
+      return this.wbQueueGroups.find((group) => group.key === this.wb.queue) || null;
+    },
+    get wbBriefScopeText() {
+      const parts = [];
+      const group = WORKBENCH_GROUPS.find((g) => g.key === this.wb.queue);
+      if (group) parts.push(group.label);
+      parts.push(this.wbProjectLabel || '全部项目');
+      parts.push(this.wbVersionLabel || '全部版本');
+      if (this.wb.role) parts.push((MR_ROLE_LABELS && MR_ROLE_LABELS[this.wb.role]) || this.wb.role);
+      if (this.wb.scope === 'mine') parts.push('Redmine 指派给我');
+      if (this.wb.scope === 'followed') parts.push('我关注');
+      if (this.wb.tags.length) parts.push('标签 ' + this.wb.tags.map((key) => (WORKBENCH_TAGS[key]?.label || key)).join('、'));
+      if (this.wb.search.trim()) parts.push('搜索“' + this.wb.search.trim() + '”');
+      return parts.join(' · ');
+    },
     get wbFailedLookups() { return Object.values(this.wb.failures); },
     worktreesForEntry(entry) {
       if (!entry) return [];
@@ -1107,9 +1119,7 @@ function workbench() {
     },
     async reviewLoopApi(apiPath, { method = 'GET', body } = {}) {
       const headers = {};
-      const token = (this.wb.reviewLoop.tokenInput || '').trim();
-      if (token) headers['X-Review-Loop-Token'] = token;
-      const options = { method, headers };
+      const options = { method, headers, credentials: 'same-origin' };
       if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
         options.body = JSON.stringify(body);
@@ -1120,11 +1130,12 @@ function workbench() {
       }
       const res = await fetch(apiPath, options);
       if (res.status === 304) return this._reviewLoopCachedState || null;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const err = new Error(data.error || 'HTTP ' + res.status);
         err.status = res.status;
         err.data = data;
+        if (res.status === 401 && typeof this.handleAuthRequired === 'function') this.handleAuthRequired();
         throw err;
       }
       if (method === 'GET') {
@@ -1138,8 +1149,6 @@ function workbench() {
       const rl = this.wb.reviewLoop;
       rl.loaded = true;
       rl.fetchedAt = new Date().toISOString();
-      rl.tokenConfigured = Boolean(data.tokenConfigured);
-      rl.writeAllowed = Boolean(data.writeAllowed);
       rl.defaultRunner = data.defaultRunner || 'agy';
       rl.defaultMaxRounds = Number(data.defaultMaxRounds) || rl.defaultMaxRounds || 10;
       rl.aiUser = data.aiUser || 'code-ai';
@@ -1192,7 +1201,7 @@ function workbench() {
     reviewLoopBucket(item) {
       const status = String(item?.status || '');
       if (status === 'converged' || status === 'closed') return 'done';
-      if (status.startsWith('paused_') || status === 'ci_failed' || status === 'ai_review_failed' || item?.lastError) return 'attention';
+      if (status.startsWith('paused_') || status === 'disabled' || status === 'ci_failed' || status === 'ai_review_failed' || item?.lastError) return 'attention';
       return 'active';
     },
     get reviewLoopCounts() {
@@ -1202,6 +1211,9 @@ function workbench() {
         counts[this.reviewLoopBucket(item)] += 1;
       }
       return counts;
+    },
+    get reviewLoopFilterLabel() {
+      return ({ all: '全部', attention: '需处理', active: '处理中', done: '已通过' })[this.wb.reviewLoop.filter || 'all'] || '全部';
     },
     get reviewLoopPageList() {
       const filter = this.wb.reviewLoop.filter || 'all';
@@ -1260,16 +1272,16 @@ function workbench() {
         && /本地工作(?:区|树)HEAD\s+[0-9a-f]+\s*与远端MR head\s+[0-9a-f]+\s*不一致/i.test(String(item.lastReason || ''));
     },
     reviewLoopRowStatus(item) {
-      if (!item) return { tone: 'neutral', label: '未托管' };
+      if (!item) return { tone: 'neutral', label: '未开启' };
       const reason = String(item.lastReason || '').trim();
       const hero = this.reviewLoopHero(item);
       switch (item.status) {
-        case 'converged': return { tone: 'good', label: '已收敛' };
+        case 'converged': return { tone: 'good', label: '已通过' };
         case 'closed': return { tone: 'neutral', label: 'MR 已关闭' };
-        case 'disabled': return { tone: 'neutral', label: '托管已暂停' };
+        case 'disabled': return { tone: 'neutral', label: '跟进已暂停' };
         case 'running': return { tone: 'waiting', label: `第 ${item.activeRun?.round || item.round + 1 || 1} 轮执行中` };
         case 'queued': return { tone: 'waiting', label: '已排队，等待执行' };
-        case 'watching': return { tone: 'waiting', label: '托管中' };
+        case 'watching': return { tone: 'waiting', label: '跟进中' };
         case 'waiting_pipeline': return { tone: 'waiting', label: '等待流水线' };
         case 'waiting_ci': return { tone: 'waiting', label: 'CI / AI 审查中' };
         case 'waiting_review': return { tone: 'waiting', label: /已处理过/.test(reason) ? '等待新提交' : '等待下轮复核' };
@@ -1280,78 +1292,77 @@ function workbench() {
         case 'paused_stale_worktree': return { tone: 'attention', label: '本地分支落后，待同步' };
         case 'paused_dirty_worktree': return { tone: 'attention', label: 'worktree 有未提交改动' };
         case 'paused_max_rounds': return { tone: 'attention', label: '已达轮数上限' };
-        case 'paused_rebutted': return { tone: 'attention', label: 'AI 已反驳，待确认' };
+        case 'paused_rebutted': return { tone: 'attention', label: 'AI 已回复不改，待确认' };
         case 'paused_confirm_resolve': return { tone: 'attention', label: '讨论待确认关闭' };
         case 'paused_cancelled': return { tone: 'neutral', label: '已手动中止' };
         case 'paused_agent': return { tone: 'danger', label: '执行异常暂停' };
         case 'paused_timeout': return { tone: 'danger', label: '执行超时' };
         case 'ci_failed': return { tone: 'danger', label: 'CI 未通过' };
         case 'ai_review_failed': return { tone: 'attention', label: 'AI 审查异常' };
-        default: return { tone: hero.tone, label: hero.label || '托管状态' };
+        default: return { tone: hero.tone, label: hero.label || '跟进状态' };
       }
     },
     reviewLoopHero(item) {
-      if (!item) return { tone: 'neutral', label: '未托管', title: '尚未开启自动收敛', detail: '' };
+      if (!item) return { tone: 'neutral', label: '未开启', title: '尚未开启评审跟进', detail: '' };
       const reason = String(item.lastReason || '').trim();
       const blockersText = (item.blockers || []).map((b) => b.title).filter(Boolean).join('；');
-      // 结论只保留「状态 + 一句新增信息」，避免标题、原因、事实重复同一句话
-      const make = (tone, label, title, detail) => ({ tone, label, title, detail: detail || '' });
+      const make = (tone, label, title, detail) => ({ tone, label, title, detail: detail || (blockersText ? detailFromReason(blockersText) : '') });
       if (this.reviewLoopNeedsWorktreeSync(item) && item.status !== 'paused_stale_worktree') {
-        return make('attention', '需要处理', '本地分支落后远端', '同步 worktree 后继续');
+        return make('attention', '需处理', '本地分支落后远端', '同步 worktree 后继续');
       }
       switch (item.status) {
         case 'running':
-          return make('waiting', '进行中', `执行第 ${item.activeRun?.round || item.round + 1 || 1} 轮`, '');
+          return make('waiting', '处理中', `正在执行第 ${item.activeRun?.round || item.round + 1 || 1} 轮`, '');
         case 'queued':
-          return make('attention', '已排队', '等待 Runner 领取', '');
+          return make('waiting', '处理中', '已入队，等待 Runner 领取', '');
         case 'watching':
-          return make('waiting', '托管中', '等待审查结果', '');
+          return make('waiting', '处理中', '等待审查结果', '');
         case 'waiting_pipeline':
-          return make('waiting', '等待中', '等待流水线创建', '');
+          return make('waiting', '处理中', '等待流水线创建', '');
         case 'waiting_ci':
-          return make('waiting', '等待中', 'CI / AI 审查运行中', '');
+          return make('waiting', '处理中', 'CI 与 AI 审查运行中', '');
         case 'waiting_review':
-          if (/已处理过/.test(reason)) return make('neutral', '等待新提交', '当前提交已处理过', '推送新提交，或点「立即检查」重跑');
-          return make('waiting', '等待中', '等待下一轮复核', '');
+          if (/已处理过/.test(reason)) return make('attention', '需处理', '当前提交已处理过', '推送新提交，或重新检查');
+          return make('waiting', '处理中', '等待下一轮复核', '');
         case 'paused_draft':
-          return make('attention', '需要处理', 'MR 还是 Draft', '移除 Draft 后自动继续');
+          return make('attention', '需处理', 'MR 还是 Draft', '移除 Draft 后自动继续');
         case 'paused_conflict': {
           const needRebase = /rebase/i.test(String(item.lastReason || ''));
-          return make('attention', '需要处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
+          return make('attention', '需处理', needRebase ? 'MR 需要 rebase' : 'MR 存在合并冲突', '处理后自动继续');
         }
         case 'paused_human':
-          return make('danger', '需要处理', '存在人类评论', '可点按钮让 AI 修复当前全部待处理评论，复审通过后自动关闭');
+          return make('danger', '需处理', '存在人类评论', '可让 AI 修复待处理评论，或到 MR 查看');
         case 'paused_no_worktree':
-          return make('attention', '需要处理', '本机缺少 worktree', '准备 worktree 后继续');
+          return make('attention', '需处理', '本机缺少 worktree', '准备 worktree 后继续');
         case 'paused_stale_worktree':
-          return make('attention', '需要处理', '本地分支落后远端', '同步 worktree 后继续');
+          return make('attention', '需处理', '本地分支落后远端', '同步 worktree 后继续');
         case 'paused_dirty_worktree':
-          return make('attention', '需要处理', 'worktree 有未提交改动', '暂存改动后重试，或复制命令自行处理');
+          return make('attention', '需处理', 'worktree 有未提交改动', '暂存改动后重试，或复制命令自行处理');
         case 'paused_cancelled':
-          return make('neutral', '已中止', '任务已手动中止', '可重新执行');
+          return make('neutral', '已暂停', '任务已手动中止', '可重新执行');
         case 'paused_agent':
           return make('danger', '已暂停', 'Runner 执行暂停', detailFromReason(reason, '查看最近一次执行记录'));
         case 'paused_rebutted':
-          return make('attention', '待确认', 'AI 已反驳并回复', '到 MR 确认是否继续');
+          return make('attention', '待确认', 'AI 已回复说明不改', '到 MR 确认是否继续');
         case 'paused_confirm_resolve':
           return make('attention', '待确认', '复审已结束，讨论待关闭', '确认后关闭 code-ai 讨论');
         case 'paused_max_rounds':
-          return make('attention', '需要处理', '已达最大轮数', '可重置轮次继续');
+          return make('attention', '需处理', '已达轮数上限', '重置轮次后可继续');
         case 'paused_timeout':
           return make('danger', '异常', 'Runner 超时未回报', '清理现场后重新执行');
         case 'converged':
-          return make('good', '已完成', 'AI Review 已收敛', '');
+          return make('good', '已通过', '没有未解决讨论，CI 已通过', '');
         case 'ci_failed':
-          return make('danger', '需要处理', '流水线未通过', '查看失败 job 并修复');
+          return make('danger', '需处理', '流水线未通过', '查看失败 job 并修复');
         case 'ai_review_failed':
-          return make('attention', '需要处理', 'AI 审查任务异常', '查看日志或重试');
+          return make('attention', '需处理', 'AI 审查任务异常', '查看日志或重试');
         case 'disabled':
-          return make('neutral', '已暂停', '托管已暂停', '');
+          return make('neutral', '已暂停', '跟进已暂停', '恢复后继续巡检');
         case 'closed':
           return make('neutral', '已结束', 'MR 已关闭', '');
         default: {
           const meta = reviewLoopStatusMeta(item);
-          return make(meta.tone, '托管状态', reason || blockersText || meta.label, '');
+          return make(meta.tone, '跟进状态', reason || blockersText || meta.label, '');
         }
       }
     },
@@ -1369,7 +1380,8 @@ function workbench() {
         return count > 0 ? `修复这 ${count} 条评论` : '';
       }
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
-      if (item.status === 'disabled') return '恢复托管';
+      if (item.status === 'disabled') return '恢复跟进';
+      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return '立即检查';
       if (item.status === 'paused_dirty_worktree') return item.worktreeCleanRequest ? '清理并重试…' : '暂存改动并重试';
       if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) return '重新执行';
       if (item.status === 'paused_confirm_resolve') return '确认已解决并关闭讨论';
@@ -1384,6 +1396,7 @@ function workbench() {
       if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
       if (item.status === 'disabled') return this.toggleReviewLoopItemEnabled(item);
       if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
+      if (item.status === 'waiting_review' && /已处理过/.test(String(item.lastReason || ''))) return this.runReviewLoopKeyNow(key);
       if (item.status === 'paused_dirty_worktree') return this.cleanReviewLoopWorktree(item);
       if (['paused_agent', 'paused_timeout', 'paused_cancelled'].includes(item.status)) {
         return this.runReviewLoopKeyNow(key);
@@ -1442,15 +1455,26 @@ function workbench() {
         runner_error: '执行器启动失败',
       })[String(blocker || '')] || '';
     },
+    reviewLoopDiffStat(stat) {
+      const raw = String(stat || '');
+      if (!raw) return '';
+      const ins = raw.match(/(\d+)\s+insertion/i);
+      const del = raw.match(/(\d+)\s+deletion/i);
+      const parts = [];
+      if (ins) parts.push('+' + ins[1]);
+      if (del) parts.push('−' + del[1]);
+      return parts.join(' ');
+    },
     reviewLoopRunSummary(run) {
       if (!run) return '';
       const blockerLabel = run.resultStatus === 'paused' ? this.reviewLoopRunBlockerLabel(run.blocker) : '';
       const parts = [blockerLabel ? '已暂停 · ' + blockerLabel : this.reviewLoopRunStatusLabel(run.resultStatus)];
       if (run.finishedAt || run.startedAt) parts.push(this.formatDateTime(run.finishedAt || run.startedAt));
       const duration = this.reviewLoopRunDuration(run);
-      if (duration) parts.push(`耗时 ${duration}`);
+      if (duration) parts.push(duration);
       const files = Array.isArray(run.changedFiles) ? run.changedFiles.length : 0;
-      if (files) parts.push(`改动 ${files} 个文件${run.diffStat ? '（' + run.diffStat + '）' : ''}`);
+      const diff = this.reviewLoopDiffStat(run.diffStat);
+      if (files) parts.push(`${files} 个文件${diff ? '（' + diff + '）' : ''}`);
       else if (run.resultStatus === 'paused') parts.push('未改代码');
       if (run.dirtyAfter) parts.push('执行后仍有未提交改动');
       return parts.filter(Boolean).join(' · ');
@@ -1458,11 +1482,15 @@ function workbench() {
     reviewLoopRunFilesText(run) {
       const files = Array.isArray(run?.changedFiles) ? run.changedFiles : [];
       if (!files.length) return '';
-      const shown = files.slice(0, 6).map((file) => `${file.status || ''} ${file.path || ''}`.trim()).join('、');
+      const shown = files.slice(0, 6).map((file) => {
+        const path = String(file.path || '');
+        const base = path.split('/').pop() || path;
+        return `${file.status || ''} ${base}`.trim();
+      }).join('、');
       return `改动文件：${shown}${files.length > 6 ? ` 等 ${files.length} 个` : ''}`;
     },
     reviewLoopRunStatusLabel(status) {
-      return ({ pushed: '已推送', converged: '已收敛', rebutted: '纯反驳', paused: '已暂停' })[status] || status || '已结束';
+      return ({ pushed: '已推送', converged: '已通过', rebutted: '已说明不改', paused: '已暂停' })[status] || status || '已结束';
     },
     reviewLoopRunStatusTone(status) {
       if (status === 'pushed' || status === 'converged') return 'good';
@@ -1473,19 +1501,19 @@ function workbench() {
     reviewLoopRunDuration(run) {
       const ms = Number(run?.durationMs);
       if (!Number.isFinite(ms) || ms < 0) return '';
-      if (ms < 1000) return '<1s';
+      if (ms < 1000) return '不到 1 秒';
       const totalSec = Math.round(ms / 1000);
-      if (totalSec < 60) return `${totalSec}s`;
+      if (totalSec < 60) return `${totalSec} 秒`;
       const mins = Math.floor(totalSec / 60);
-      if (mins < 60) return `${mins}m ${totalSec % 60}s`;
-      return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+      if (mins < 60) return `${mins} 分 ${totalSec % 60} 秒`;
+      return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
     },
     reviewLoopItem(mr) {
       const key = this.reviewLoopMrKey(mr);
       return key ? (this.wb.reviewLoop.items[key] || null) : null;
     },
     reviewLoopStatusMeta(item) {
-      if (!item) return { label: '未托管', tone: 'neutral' };
+      if (!item) return { label: '未开启', tone: 'neutral' };
       return REVIEW_LOOP_STATUS_META[item.status] || { label: item.status || '未知', tone: 'neutral' };
     },
     reviewLoopNeedsWorktree(item) {
@@ -1638,41 +1666,34 @@ function workbench() {
         this.scheduleReviewLoopRefresh();
       }
       if (key) rl.itemErrors[key] = err.message;
-      this.setWorkbenchNotice('操作失败：' + err.message);
-      if (err.status === 401 || /Token|鉴权/i.test(err.message)) {
-        rl.error = err.message;
-        rl.settingsOpen = true;
+      if (err.status === 401) {
+        if (typeof this.handleAuthRequired === 'function') this.handleAuthRequired();
+        return;
       }
+      this.setWorkbenchNotice('操作失败：' + err.message);
     },
     saveReviewLoopSettings() {
       const rl = this.wb.reviewLoop;
-      const token = rl.tokenInput.trim();
       const runner = ['agy', 'claude'].includes(rl.defaultRunnerChoice) ? rl.defaultRunnerChoice : rl.defaultRunner;
       const agyModel = String(rl.defaultModels?.agy || '').trim();
       const claudeModel = String(rl.defaultModels?.claude || '').trim();
-      rl.tokenInput = token;
       rl.defaultRunnerChoice = runner;
       rl.defaultModels = { agy: agyModel, claude: claudeModel };
       rl.error = '';
       rl.itemErrors = {};
       try {
-        if (token) localStorage.setItem(REVIEW_LOOP_TOKEN_KEY, token);
-        else localStorage.removeItem(REVIEW_LOOP_TOKEN_KEY);
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(LEGACY_REVIEW_LOOP_TOKEN_KEY);
         localStorage.setItem(REVIEW_LOOP_RUNNER_KEY, runner);
         if (agyModel) localStorage.setItem(REVIEW_LOOP_MODEL_AGY_KEY, agyModel);
         else localStorage.removeItem(REVIEW_LOOP_MODEL_AGY_KEY);
         if (claudeModel) localStorage.setItem(REVIEW_LOOP_MODEL_CLAUDE_KEY, claudeModel);
         else localStorage.removeItem(REVIEW_LOOP_MODEL_CLAUDE_KEY);
       } catch {}
-      rl.settingsOpen = false;
-      this.setWorkbenchNotice('已保存托管设置');
+      this.setWorkbenchNotice('已保存默认模型设置');
       this.loadReviewLoopState();
     },
     openReviewLoopConsole() {
       if (this.hasWorkbench) this.switchTab('loop');
-    },
-    closeReviewLoopConsole() {
-      this.wb.reviewLoop.settingsOpen = false;
     },
     formatRunnerUptime(startedAt) {
       if (!startedAt) return '';
@@ -1770,7 +1791,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice(nextEnabled ? '已开启托管，正在后台检查状态…' : '已暂停托管');
+        this.setWorkbenchNotice(nextEnabled ? '已开启评审跟进，正在后台检查状态…' : '已暂停跟进');
         if (nextEnabled) {
           setTimeout(() => this.loadReviewLoopState(), 2500);
           setTimeout(() => this.loadReviewLoopState(), 6000);
@@ -1801,7 +1822,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice(nextEnabled ? '已恢复托管，正在后台检查…' : '已暂停托管');
+        this.setWorkbenchNotice(nextEnabled ? '已恢复评审跟进，正在后台检查…' : '已暂停跟进');
         if (nextEnabled) setTimeout(() => this.loadReviewLoopState(), 2500);
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
@@ -1884,7 +1905,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice(data.item?.lastReason || '已刷新托管状态');
+        this.setWorkbenchNotice(data.item?.lastReason || '已刷新跟进状态');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {
@@ -1945,7 +1966,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice(data.item?.lastReason || '已刷新托管状态');
+        this.setWorkbenchNotice(data.item?.lastReason || '已刷新跟进状态');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {
@@ -2060,7 +2081,7 @@ function workbench() {
     resetReviewLoopKey(key, { confirmed = false } = {}) {
       if (!key) return;
       if (!confirmed) {
-        return this.requestConfirm('重置轮次后该 MR 会重新从第 0 轮开始自动收敛，确定继续？', () => this.resetReviewLoopKey(key, { confirmed: true }));
+        return this.requestConfirm('重置轮次后该 MR 会重新从第 0 轮开始评审跟进，确定继续？', () => this.resetReviewLoopKey(key, { confirmed: true }));
       }
       return this.performResetReviewLoopKey(key);
     },
@@ -2077,7 +2098,7 @@ function workbench() {
         });
         this.applyReviewLoopState(data.state);
         this.scheduleReviewLoopRefresh();
-        this.setWorkbenchNotice('已重置轮次并恢复托管');
+        this.setWorkbenchNotice('已重置轮次并恢复跟进');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {
@@ -2090,7 +2111,7 @@ function workbench() {
     removeReviewLoopItem(key, { confirmed = false } = {}) {
       if (!key) return;
       if (!confirmed) {
-        return this.requestConfirm('移除后该 MR 不再自动收敛，可随时重新开启托管。确定移除？', () => this.removeReviewLoopItem(key, { confirmed: true }));
+        return this.requestConfirm('移除后该 MR 不再评审跟进，可随时重新开启。确定移除？', () => this.removeReviewLoopItem(key, { confirmed: true }));
       }
       return this.performRemoveReviewLoopItem(key);
     },
@@ -2103,7 +2124,7 @@ function workbench() {
           method: 'DELETE',
         });
         this.applyReviewLoopState(data.state);
-        this.setWorkbenchNotice('已移除托管项');
+        this.setWorkbenchNotice('已移除跟进项');
       } catch (err) {
         this.handleReviewLoopWriteError(key, err);
       } finally {

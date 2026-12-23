@@ -4,7 +4,20 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
-const { isCodeAiDiscussion, workbenchAccess } = require('./workbench-server');
+const { isCodeAiDiscussion } = require('./workbench-server');
+const { createAuth } = require('./auth');
+const { createFileStateStore, migrateState, createKeyedMutex } = require('./state-store');
+
+// 仅 Runner 使用的协议接口：只认 REVIEW_LOOP_TOKEN；
+// 其余 /api/review-loop/* （含 pause/cancel/restart 等浏览器控制接口）走管理员会话。
+const RUNNER_ENDPOINTS = new Set([
+  '/api/review-loop/runner/heartbeat',
+  '/api/review-loop/runner/claim',
+  '/api/review-loop/runner/report',
+  '/api/review-loop/runner/worktree-result',
+  '/api/review-loop/runner/worktree-sync-result',
+  '/api/review-loop/runner/worktree-clean-result',
+]);
 
 const ACTIVE_CI = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
 const FAILED_CI = new Set(['failed', 'canceled']);
@@ -68,14 +81,6 @@ function normalizeMaxRounds(value, fallback = 10) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 50) return fallback;
   return num;
-}
-
-function timingSafeEqualStr(expected, actual) {
-  if (typeof expected !== 'string' || typeof actual !== 'string' || !expected || !actual) return false;
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(actual, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
 }
 
 function readJsonBody(req) {
@@ -228,7 +233,8 @@ function createReviewLoopApi(deps = {}) {
     gitlabPut,
     sendJson,
     redmineGetIssueSummary,
-    allowedHosts: injectedAllowedHosts,
+    auth: injectedAuth,
+    stateLock = true,
     stateFile = process.env.REVIEW_LOOP_STATE_FILE || path.join(__dirname, '.review-loop-state.json'),
     token = (process.env.REVIEW_LOOP_TOKEN || '').trim(),
     defaultRunner: configuredDefaultRunner = process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy',
@@ -240,9 +246,8 @@ function createReviewLoopApi(deps = {}) {
     now = () => Date.now(),
   } = deps;
 
-  const allowedHosts = injectedAllowedHosts instanceof Set
-    ? injectedAllowedHosts
-    : new Set((process.env.WORKBENCH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
+  const auth = injectedAuth || createAuth({ runnerToken: token, password: '' });
+  const withKeyLock = createKeyedMutex();
   const defaultRunner = normalizeRunner(configuredDefaultRunner, 'agy');
   const defaultMaxRounds = normalizeMaxRounds(configuredDefaultMaxRounds, 10);
   const issueCache = new Map();
@@ -358,7 +363,8 @@ function createReviewLoopApi(deps = {}) {
     }
   }
 
-  let state = loadState();
+  let state = null;
+  let stateStore = null;
   let pollTimer = null;
   let polling = false;
 
@@ -370,48 +376,42 @@ function createReviewLoopApi(deps = {}) {
     };
   }
 
-  function loadState() {
+  function initializeState() {
+    if (stateLock) {
+      stateStore = createFileStateStore({ stateFile, defaultMaxRounds, now, logger: console });
+      state = stateStore.init();
+      return state;
+    }
     try {
       const text = fs.readFileSync(stateFile, 'utf8');
       const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object') {
-        const rawControl = parsed.runnerControl && typeof parsed.runnerControl === 'object' ? parsed.runnerControl : {};
-        const storedDefaults = parsed.defaults && typeof parsed.defaults === 'object' ? parsed.defaults : {};
-        const hasStoredDefault = Number(storedDefaults.maxRounds) > 0;
-        const items = parsed.items && typeof parsed.items === 'object' ? parsed.items : {};
-        for (const item of Object.values(items)) {
-          if (!item || typeof item !== 'object') continue;
-          if (!(Number(item.maxRounds) > 0)) item.maxRounds = defaultMaxRounds;
-          // 旧版状态没有 defaults 字段，maxRounds=5 表示沿用旧默认值；只在升级首次载入时迁移到新默认值，
-          // 之后用户主动选择的 5 轮会因 defaults.maxRounds 已持久化而保持不被覆盖。
-          else if (!hasStoredDefault && defaultMaxRounds !== 5 && Number(item.maxRounds) === 5) {
-            item.maxRounds = defaultMaxRounds;
-          }
-        }
-        return {
-          items,
-          runner: parsed.runner && typeof parsed.runner === 'object' ? parsed.runner : null,
-          runnerControl: {
-            paused: Boolean(rawControl.paused),
-            restartRequestedAt: typeof rawControl.restartRequestedAt === 'string' ? rawControl.restartRequestedAt : '',
-            cancelJobId: typeof rawControl.cancelJobId === 'string' ? rawControl.cancelJobId : '',
-          },
-          defaults: { maxRounds: defaultMaxRounds },
-        };
-      }
+      state = migrateState(parsed, { defaultMaxRounds }).state;
     } catch {
-      // 首次运行或文件不存在
+      // 首次运行、文件不存在，或调用方显式关闭了文件锁（如只读/测试 harness）
+      state = {
+        schemaVersion: 2,
+        items: {},
+        runner: null,
+        runnerControl: defaultRunnerControl(),
+        defaults: { maxRounds: defaultMaxRounds },
+      };
     }
-    return { items: {}, runner: null, runnerControl: defaultRunnerControl(), defaults: { maxRounds: defaultMaxRounds } };
+    return state;
   }
 
   function saveState() {
+    if (stateStore) {
+      stateStore.save(state);
+      return;
+    }
     const dir = path.dirname(stateFile);
     fs.mkdirSync(dir, { recursive: true });
     const tmp = stateFile + '.' + process.pid + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, stateFile);
   }
+
+  state = initializeState();
 
   function publicRunnerState() {
     const control = state.runnerControl || defaultRunnerControl();
@@ -653,7 +653,7 @@ function createReviewLoopApi(deps = {}) {
     return extractIssueIds(item.title, item.sourceBranch);
   }
 
-  function buildPublicState(access) {
+  function buildPublicState() {
     const items = {};
     for (const [key, item] of Object.entries(state.items)) {
       const cleanup = issueCleanupForEntry(item);
@@ -662,30 +662,14 @@ function createReviewLoopApi(deps = {}) {
       items[key] = copy;
     }
     return {
-      tokenConfigured: Boolean(token),
-      writeAllowed: Boolean(token || access === 'local'),
+      authEnabled: auth.authEnabled(),
+      runnerAuthConfigured: auth.runnerAuthConfigured(),
       defaultRunner,
       defaultMaxRounds,
       aiUser,
       runner: publicRunnerState(),
       items,
     };
-  }
-
-  function checkWriteAuth(req, access) {
-    const provided = String(req.headers['x-review-loop-token'] || '').trim();
-    if (token) {
-      return timingSafeEqualStr(token, provided);
-    }
-    return access === 'local';
-  }
-
-  function checkRunnerAuth(req, access) {
-    const provided = String(req.headers['x-review-loop-token'] || '').trim();
-    if (token) {
-      return timingSafeEqualStr(token, provided);
-    }
-    return access === 'local';
   }
 
   async function currentGitLabUserId() {
@@ -1195,13 +1179,18 @@ function createReviewLoopApi(deps = {}) {
     polling = true;
     try {
       for (const entry of candidates) {
-        try {
-          await evaluateManagedMr(entry);
-        } catch (err) {
-          entry.lastError = err.message;
-          entry.updatedAt = new Date(now()).toISOString();
-          saveState();
-        }
+        await withKeyLock(entry.key, async () => {
+          if (!state.items[entry.key]) return;
+          try {
+            await evaluateManagedMr(state.items[entry.key]);
+          } catch (err) {
+            const current = state.items[entry.key];
+            if (!current) return;
+            current.lastError = err.message;
+            current.updatedAt = new Date(now()).toISOString();
+            saveState();
+          }
+        });
       }
     } finally {
       polling = false;
@@ -1223,16 +1212,22 @@ function createReviewLoopApi(deps = {}) {
   }
 
   async function handleRequest(req, res, url) {
-    const access = workbenchAccess(req, allowedHosts);
-    if (!access) {
-      return sendJson(res, 403, { error: '此地址未启用工作台' });
+    const pathname = url.pathname;
+    const isRunnerEndpoint = RUNNER_ENDPOINTS.has(pathname);
+    if (isRunnerEndpoint) {
+      if (!auth.checkRunnerAuth(req)) {
+        return sendJson(res, 401, { error: 'Runner Token 无效或缺失' });
+      }
+    } else if (!auth.isAuthenticated(req)) {
+      return sendJson(res, 401, { error: '未登录或会话已过期', authRequired: true });
+    } else if (req.method !== 'GET' && !auth.checkOrigin(req)) {
+      return sendJson(res, 403, { error: '请求来源无效' });
     }
 
-    const pathname = url.pathname;
     if (req.method === 'GET' && pathname === '/api/review-loop/state') {
       // 冷启动时短等工单摘要（上限 1.5s）：让首屏直接返回中文工单主题，不先显示 MR 英文标题再切换
       await warmIssueCacheAndWait(1500);
-      const stateData = buildPublicState(access);
+      const stateData = buildPublicState();
       if (typeof res.writeHead === 'function') {
         const payload = JSON.stringify(stateData);
         const etag = '"' + crypto.createHash('sha1').update(payload).digest('hex').slice(0, 20) + '"';
@@ -1256,16 +1251,6 @@ function createReviewLoopApi(deps = {}) {
       return sendJson(res, 200, stateData);
     }
 
-    if (pathname.startsWith('/api/review-loop/runner/')) {
-      if (!checkRunnerAuth(req, access)) {
-        return sendJson(res, 401, { error: 'Review Loop Token 无效或缺失' });
-      }
-    } else if (!checkWriteAuth(req, access)) {
-      return sendJson(res, 401, {
-        error: token ? 'Review Loop Token 无效或缺失' : '内网写入需要服务端配置 REVIEW_LOOP_TOKEN',
-      });
-    }
-
     let body = {};
     if (req.method === 'POST') {
       try {
@@ -1275,6 +1260,39 @@ function createReviewLoopApi(deps = {}) {
       }
     }
 
+    const lockKey = resolveLockKey(req.method, pathname, body, url);
+    return withKeyLock(lockKey, () => dispatchRoute(req, res, url, pathname, body));
+  }
+
+  function resolveLockKey(method, pathname, body, url) {
+    if (pathname === '/api/review-loop/runner/claim') {
+      const candidate = Object.values(state.items)
+        .filter((item) => item.enabled && item.status === 'queued' && item.pendingJob)
+        .sort((a, b) => Date.parse(a.pendingJob.createdAt || 0) - Date.parse(b.pendingJob.createdAt || 0))[0];
+      return candidate ? candidate.key : '__runner__';
+    }
+    if (pathname === '/api/review-loop/runner/heartbeat'
+      || pathname === '/api/review-loop/runner/pause'
+      || pathname === '/api/review-loop/runner/cancel'
+      || pathname === '/api/review-loop/runner/restart') {
+      return '__runner__';
+    }
+    if (pathname === '/api/review-loop/watch' && method === 'POST') {
+      const projectId = Number(body.projectId);
+      const iid = Number(body.iid);
+      if (Number.isInteger(projectId) && projectId > 0 && Number.isInteger(iid) && iid > 0) return mrKey(projectId, iid);
+    }
+    const key = normalizeMrKey(body.key || (url && url.searchParams.get('key')) || '');
+    if (key) return key;
+    if (pathname === '/api/review-loop/runner/report') {
+      const jobId = String(body.jobId || '').trim();
+      const entry = Object.values(state.items).find((item) => item.activeJobId === jobId);
+      return entry ? entry.key : '__runner__';
+    }
+    return '__global__';
+  }
+
+  async function dispatchRoute(req, res, url, pathname, body) {
     if (req.method === 'POST' && pathname === '/api/review-loop/watch') {
       const projectId = Number(body.projectId);
       const iid = Number(body.iid);
@@ -1358,11 +1376,18 @@ function createReviewLoopApi(deps = {}) {
           entry.lastError = '';
           entry.lastReason = '已开启托管，正在检查 CI 与讨论状态…';
           saveState();
-          Promise.resolve().then(() => evaluateManagedMr(entry)).catch((err) => {
-            entry.lastError = err.message;
-            entry.updatedAt = new Date(now()).toISOString();
-            saveState();
-          });
+          Promise.resolve().then(() => withKeyLock(entry.key, async () => {
+            if (!state.items[entry.key]) return;
+            try {
+              await evaluateManagedMr(state.items[entry.key]);
+            } catch (err) {
+              const current = state.items[entry.key];
+              if (!current) return;
+              current.lastError = err.message;
+              current.updatedAt = new Date(now()).toISOString();
+              saveState();
+            }
+          })).catch(() => {});
         } else {
           try {
             await evaluateManagedMr(entry);
@@ -1372,7 +1397,7 @@ function createReviewLoopApi(deps = {}) {
           }
         }
       }
-      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/run-now') {
@@ -1390,7 +1415,7 @@ function createReviewLoopApi(deps = {}) {
         saveState();
         return sendJson(res, 502, { error: err.message, item: sanitizeItem(entry) });
       }
-      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/human-batch/fix') {
@@ -1416,10 +1441,10 @@ function createReviewLoopApi(deps = {}) {
         return sendJson(res, 409, {
           error: entry.lastReason || '当前没有可提交的评论批次',
           item: sanitizeItem(entry),
-          state: buildPublicState(access),
+          state: buildPublicState(),
         });
       }
-      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/reset') {
@@ -1452,7 +1477,7 @@ function createReviewLoopApi(deps = {}) {
           saveState();
         }
       }
-      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/prepare') {
@@ -1481,7 +1506,7 @@ function createReviewLoopApi(deps = {}) {
         entry.updatedAt = stamp;
         saveState();
       }
-      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/sync') {
@@ -1510,7 +1535,7 @@ function createReviewLoopApi(deps = {}) {
         entry.updatedAt = stamp;
         saveState();
       }
-      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/worktree/clean') {
@@ -1539,7 +1564,7 @@ function createReviewLoopApi(deps = {}) {
         entry.updatedAt = stamp;
         saveState();
       }
-      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/discussions/resolve') {
@@ -1595,7 +1620,7 @@ function createReviewLoopApi(deps = {}) {
       entry.updatedAt = stamp;
       saveState();
       await evaluateManagedMr(entry, { forceDispatch: false });
-      return sendJson(res, 200, { ok: true, resolved: resolvedIds, item: sanitizeItem(entry), state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, resolved: resolvedIds, item: sanitizeItem(entry), state: buildPublicState() });
     }
 
     if (req.method === 'DELETE' && pathname === '/api/review-loop/watch') {
@@ -1603,13 +1628,13 @@ function createReviewLoopApi(deps = {}) {
       if (!key || !state.items[key]) return sendJson(res, 404, { error: '未找到该托管 MR' });
       delete state.items[key];
       saveState();
-      return sendJson(res, 200, { ok: true, state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/pause') {
       state.runnerControl.paused = Boolean(body.paused);
       saveState();
-      return sendJson(res, 200, { ok: true, paused: state.runnerControl.paused, state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, paused: state.runnerControl.paused, state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/cancel') {
@@ -1625,7 +1650,7 @@ function createReviewLoopApi(deps = {}) {
       runningEntry.lastReason = '已下发中止指令，等待 Runner 停止当前任务…';
       runningEntry.updatedAt = new Date(now()).toISOString();
       saveState();
-      return sendJson(res, 200, { ok: true, cancelJobId: targetJobId, state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, cancelJobId: targetJobId, state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/restart') {
@@ -1634,7 +1659,7 @@ function createReviewLoopApi(deps = {}) {
       }
       state.runnerControl.restartRequestedAt = new Date(now()).toISOString();
       saveState();
-      return sendJson(res, 200, { ok: true, state: buildPublicState(access) });
+      return sendJson(res, 200, { ok: true, state: buildPublicState() });
     }
 
     if (req.method === 'POST' && pathname === '/api/review-loop/runner/heartbeat') {
@@ -1708,13 +1733,17 @@ function createReviewLoopApi(deps = {}) {
         .slice(0, 10);
       saveState();
       for (const item of awakened) {
-        try {
-          await evaluateManagedMr(item, { forceDispatch: true });
-        } catch (err) {
-          item.lastError = err.message;
-          item.updatedAt = new Date(now()).toISOString();
-          saveState();
-        }
+        await withKeyLock(item.key, async () => {
+          const current = state.items[item.key];
+          if (!current) return;
+          try {
+            await evaluateManagedMr(current, { forceDispatch: true });
+          } catch (err) {
+            current.lastError = err.message;
+            current.updatedAt = new Date(now()).toISOString();
+            saveState();
+          }
+        });
       }
       return sendJson(res, 200, {
         ok: true,
@@ -1975,13 +2004,14 @@ function createReviewLoopApi(deps = {}) {
         entry.lastReason = `已准备分支 ${entry.sourceBranch} 的 worktree${worktreePath ? `（${worktreePath}）` : ''}，正在重新检查并排队…`;
         saveState();
         try {
-          await evaluateManagedMr(entry, { forceDispatch: true });
+          await evaluateManagedMr(state.items[entry.key] || entry, { forceDispatch: true });
         } catch (err) {
-          entry.lastError = err.message;
-          entry.updatedAt = new Date(now()).toISOString();
+          const current = state.items[entry.key] || entry;
+          current.lastError = err.message;
+          current.updatedAt = new Date(now()).toISOString();
           saveState();
         }
-        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(state.items[entry.key] || entry) });
       }
       const message = String(body.message || '准备 worktree 失败').trim().slice(0, 400);
       entry.lastError = `准备 worktree 失败：${message}`;
@@ -2009,13 +2039,14 @@ function createReviewLoopApi(deps = {}) {
         entry.lastReason = `已同步 worktree ${entry.sourceBranch} 到 ${head ? head.slice(0, 7) : '远端最新提交'}，正在重新检查并排队…`;
         saveState();
         try {
-          await evaluateManagedMr(entry, { forceDispatch: true });
+          await evaluateManagedMr(state.items[entry.key] || entry, { forceDispatch: true });
         } catch (err) {
-          entry.lastError = err.message;
-          entry.updatedAt = new Date(now()).toISOString();
+          const current = state.items[entry.key] || entry;
+          current.lastError = err.message;
+          current.updatedAt = new Date(now()).toISOString();
           saveState();
         }
-        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(state.items[entry.key] || entry) });
       }
       const message = String(body.message || '同步 worktree 失败').trim().slice(0, 400);
       entry.lastError = `同步 worktree 失败：${message}`;
@@ -2042,13 +2073,14 @@ function createReviewLoopApi(deps = {}) {
         entry.lastReason = `已清理 worktree（${detail}），正在重新检查并排队…`;
         saveState();
         try {
-          await evaluateManagedMr(entry, { forceDispatch: true });
+          await evaluateManagedMr(state.items[entry.key] || entry, { forceDispatch: true });
         } catch (err) {
-          entry.lastError = err.message;
-          entry.updatedAt = new Date(now()).toISOString();
+          const current = state.items[entry.key] || entry;
+          current.lastError = err.message;
+          current.updatedAt = new Date(now()).toISOString();
           saveState();
         }
-        return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
+        return sendJson(res, 200, { ok: true, item: sanitizeItem(state.items[entry.key] || entry) });
       }
       const message = String(body.message || '清理 worktree 失败').trim().slice(0, 400);
       entry.lastError = `清理 worktree 失败：${message}`;
@@ -2057,7 +2089,7 @@ function createReviewLoopApi(deps = {}) {
       return sendJson(res, 200, { ok: true, item: sanitizeItem(entry) });
     }
 
-    return sendJson(res, 404, { error: 'Review Loop 接口不存在' });
+      return sendJson(res, 404, { error: 'Review Loop 接口不存在' });
   }
 
   return {
@@ -2066,6 +2098,7 @@ function createReviewLoopApi(deps = {}) {
     pollEnabledItems,
     startPolling,
     stopPolling,
+    releaseStateLock: () => { if (stateStore) stateStore.release(); },
     getStateSnapshot: () => JSON.parse(JSON.stringify(state)),
   };
 }

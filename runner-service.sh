@@ -50,7 +50,7 @@ check_env_file() {
 请先创建该文件，例如:
   cat > "$ENV_FILE" <<'ENV'
   DASHBOARD_URL=http://172.16.3.177:7788
-  REVIEW_LOOP_TOKEN=<与 177 服务端一致的密钥>
+  REVIEW_LOOP_TOKEN=<与 177 服务端一致的 Runner 机器密钥>
   RUNNER_REPOS=/Users/shiwj/Documents/workspace/Scutech/dbackup2
   ENV
 EOF

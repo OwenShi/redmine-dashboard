@@ -10,7 +10,15 @@ const path = require('node:path');
 
 const { isCodeAiDiscussion, unresolvedDiscussions } = require('../workbench-server');
 const { createReviewLoopApi, extractIssueIds } = require('../review-loop-server');
+const { createAuth } = require('../auth');
+
+function createTestSessionHeader() {
+  const auth = createAuth({ password: 'admin-pass', runnerToken: 'secret-token', sessionSecret: 'test-session-secret' });
+  return { cookie: 'df_session=' + auth.createSessionToken() };
+}
+const { acquireStateLock, createFileStateStore, createKeyedMutex, migrateState } = require('../state-store');
 const {
+  pruneRunnerLogs,
   parseLoopResult,
   buildSingleRoundPrompt,
   buildRunnerCommand,
@@ -107,11 +115,20 @@ function createHarness(overrides = {}) {
     if (endpoint.endsWith('/discussions')) return mockState.discussions;
     throw new Error('Unexpected GETPages: ' + endpoint);
   };
+  const runnerToken = overrides.token !== undefined ? overrides.token : 'secret-token';
+  const auth = overrides.auth || createAuth({
+    password: 'admin-pass',
+    runnerToken,
+    sessionSecret: 'test-session-secret',
+    sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
+    isLocalRequest: () => true,
+  });
   const api = createReviewLoopApi({
     gitlabAvailable: true,
     stateFile,
-    token: overrides.token !== undefined ? overrides.token : 'secret-token',
-    allowedHosts: new Set(['172.16.3.177:7788']),
+    stateLock: false,
+    token: runnerToken,
+    auth,
     gitlabGet,
     gitlabGetPages,
     redmineGetIssueSummary: issueSummaryOverride || (async () => null),
@@ -129,8 +146,12 @@ function createHarness(overrides = {}) {
   });
 
   async function call(opts) {
-    const req = createMockReq(opts);
-    const res = {};
+    const defaultHeaders = { cookie: 'df_session=' + auth.createSessionToken() };
+    const merged = { ...defaultHeaders, ...(opts.headers || {}) };
+    if (opts.headers && 'cookie' in opts.headers && !opts.headers.cookie) delete merged.cookie;
+    const req = createMockReq({ ...opts, headers: merged });
+    const res = { headers: {} };
+    res.setHeader = (name, value) => { res.headers[String(name).toLowerCase()] = value; };
     const url = new URL(opts.urlPath || '/', `http://${opts.host || '172.16.3.177:7788'}`);
     await api.handleRequest(req, res, url);
     return res;
@@ -168,6 +189,19 @@ test('isCodeAiDiscussion 与 unresolvedDiscussions 区分 code-ai 与人类评�
   assert.equal(isCodeAiDiscussion(aiNote, 'code-ai'), true);
   assert.equal(isCodeAiDiscussion(humanNote, 'code-ai'), false);
   assert.equal(isCodeAiDiscussion(aiPlainNote, 'code-ai'), false);
+  // code-ai 非四种标准分类的标签（🔵 [优化] 等）仍应识别为 AI 评论，不被误判为人类评论
+  const aiOptimize = { ...aiNote, id: 4, body: '**🔵 [优化] 用户无从知晓恢复条件**' };
+  const aiExtra = [
+    '**🔵 [性能] 过滤造成 O(n²)**',
+    '**🟡 [竞态] 响应缺少请求级防护**',
+    '**🔵 [i18n] 中文值重复**',
+  ];
+  assert.equal(isCodeAiDiscussion(aiOptimize, 'code-ai'), true);
+  for (const body of aiExtra) assert.equal(isCodeAiDiscussion({ ...aiNote, body }, 'code-ai'), true);
+  // 非标准前缀/空分类仍是人类评论
+  assert.equal(isCodeAiDiscussion({ ...aiNote, body: '**[优化] 缺少等级 emoji**' }, 'code-ai'), false);
+  assert.equal(isCodeAiDiscussion({ ...aiNote, body: '**🔵 [] 空分类**' }, 'code-ai'), false);
+  assert.equal(isCodeAiDiscussion({ ...humanNote, body: '**🔵 [优化] 人类也写了同样前缀**' }, 'code-ai'), false);
 
   const list = unresolvedDiscussions(
     [
@@ -184,53 +218,180 @@ test('isCodeAiDiscussion 与 unresolvedDiscussions 区分 code-ai 与人类评�
   assert.equal(list[1].lastReplyIsCurrentUser, true);
 });
 
-test('鉴权边界：未配 token 拒绝内网写入、配置 token 后严格校验且不泄漏', async () => {
-  const noToken = createHarness({ token: '' });
+test('鉴权边界：浏览器会话与 Runner Token 隔离，state 不泄漏密钥', async () => {
+  const authPassword = 'admin-pass';
+  const runnerToken = 'runner-secret';
+  const auth = createAuth({ password: authPassword, runnerToken, sessionSecret: 'test-session-secret' });
+  const h = createHarness({ token: runnerToken, auth });
   try {
-    const intranetWrite = await noToken.call({
-      method: 'POST',
-      urlPath: '/api/review-loop/watch',
-      body: { projectId: 23, iid: 40907 },
+    // 未登录访问浏览器接口与读接口均 401
+    const anonState = await h.call({ method: 'GET', urlPath: '/api/review-loop/state', headers: { cookie: '' } });
+    assert.equal(anonState.statusCode, 401);
+    assert.equal(anonState.body.authRequired, true);
+    const anonWrite = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/watch', headers: { cookie: '' }, body: { projectId: 23, iid: 40907 },
     });
-    assert.equal(intranetWrite.statusCode, 401);
+    assert.equal(anonWrite.statusCode, 401);
 
-    const localWrite = await noToken.call({
-      method: 'POST',
-      urlPath: '/api/review-loop/watch',
-      host: 'localhost:7788',
-      remoteAddress: '127.0.0.1',
+    // Runner Token 不能访问浏览器控制接口（含 runner/pause）
+    const tokenOnly = { cookie: '', 'x-review-loop-token': runnerToken };
+    const tokenOnBrowser = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/watch', headers: tokenOnly,
       body: { projectId: 23, iid: 40907, skipEvaluate: true },
     });
-    assert.equal(localWrite.statusCode, 200);
-  } finally {
-    noToken.cleanup();
-  }
-
-  const withToken = createHarness({ token: 'top-secret' });
-  try {
-    const stateRes = await withToken.call({ method: 'GET', urlPath: '/api/review-loop/state' });
-    assert.equal(stateRes.statusCode, 200);
-    assert.equal(stateRes.body.tokenConfigured, true);
-    assert.equal(stateRes.body.defaultRunner, 'agy');
-    assert.equal(JSON.stringify(stateRes.body).includes('top-secret'), false);
-
-    const badWrite = await withToken.call({
-      method: 'POST',
-      urlPath: '/api/review-loop/watch',
-      headers: { 'x-review-loop-token': 'wrong' },
-      body: { projectId: 23, iid: 40907 },
+    assert.equal(tokenOnBrowser.statusCode, 401);
+    const tokenOnPause = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/runner/pause', headers: tokenOnly, body: { paused: true },
     });
-    assert.equal(badWrite.statusCode, 401);
+    assert.equal(tokenOnPause.statusCode, 401);
 
-    const okWrite = await withToken.call({
-      method: 'POST',
-      urlPath: '/api/review-loop/watch',
-      headers: { 'x-review-loop-token': 'top-secret' },
+    // 浏览器会话 Cookie 也不能直接调用 Runner 协议接口
+    const sessionToken = auth.createSessionToken();
+    const cookie = 'df_session=' + sessionToken;
+    const cookieOnRunner = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/runner/heartbeat', headers: { cookie }, body: { name: 'mac' },
+    });
+    assert.equal(cookieOnRunner.statusCode, 401);
+
+    // 伪造/过期会话拒绝
+    const expired = createAuth({ password: authPassword, runnerToken, sessionSecret: 'test-session-secret', sessionTtlMs: 1, now: () => Date.now() + 10_000 });
+    const badCookie = await h.call({
+      method: 'GET', urlPath: '/api/review-loop/state', headers: { cookie: 'df_session=' + expired.createSessionToken() },
+    });
+    assert.equal(badCookie.statusCode, 401);
+
+    // 有效会话可以读状态与写托管，且响应不泄漏任何密钥
+    const okState = await h.call({ method: 'GET', urlPath: '/api/review-loop/state', headers: { cookie } });
+    assert.equal(okState.statusCode, 200);
+    assert.equal(JSON.stringify(okState.body).includes(authPassword), false);
+    assert.equal(JSON.stringify(okState.body).includes(runnerToken), false);
+    assert.equal(okState.body.authEnabled, true);
+    assert.equal(okState.body.runnerAuthConfigured, true);
+    assert.equal('tokenConfigured' in okState.body, false);
+    assert.equal('writeAllowed' in okState.body, false);
+
+    const okWrite = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/watch', headers: { cookie },
       body: { projectId: 23, iid: 40907, skipEvaluate: true },
     });
     assert.equal(okWrite.statusCode, 200);
+
+    // 跨域 Origin 的写请求被拒绝
+    const badOrigin = await h.call({
+      method: 'POST', urlPath: '/api/review-loop/watch', headers: { cookie, origin: 'http://evil.example' },
+      body: { projectId: 23, iid: 40907, skipEvaluate: true },
+    });
+    assert.equal(badOrigin.statusCode, 403);
   } finally {
-    withToken.cleanup();
+    h.cleanup();
+  }
+});
+
+test('登录/登出流程：口令恒定时间比较、失败限流、HttpOnly Cookie', async () => {
+  const sendJson = (res, status, data) => { res.statusCode = status; res.body = data; };
+  const auth = createAuth({ password: 'right-pass', runnerToken: 'runner-secret', sessionSecret: 'secret', now: () => 1000, sendJson });
+  const calls = [];
+  const makeRes = () => {
+    const res = { headers: {} };
+    res.setHeader = (name, value) => { res.headers[String(name).toLowerCase()] = value; };
+    return res;
+  };
+  const callRoute = async (method, urlPath, body, headers = {}) => {
+    const req = createMockReq({ method, urlPath, headers, body });
+    const res = makeRes();
+    const handled = await auth.handleAuthRoute(req, res, new URL(urlPath, 'http://172.16.3.177:7788'));
+    assert.equal(handled, true);
+    calls.push(res);
+    return res;
+  };
+  const status = await callRoute('GET', '/api/auth/status');
+  assert.equal(status.body.authEnabled, true);
+  assert.equal(status.body.authenticated, false);
+
+  const bad = await callRoute('POST', '/api/auth/login', { password: 'wrong' });
+  assert.equal(bad.statusCode, 401);
+  assert.equal(bad.headers['set-cookie'], undefined);
+
+  const ok = await callRoute('POST', '/api/auth/login', { password: 'right-pass' });
+  assert.equal(ok.statusCode, 200);
+  const setCookie = ok.headers['set-cookie'];
+  assert.match(setCookie, /^df_session=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/; HttpOnly; SameSite=Lax/);
+  const token = setCookie.split(';')[0].split('=')[1];
+  assert.equal(auth.verifySessionToken(token), true);
+  assert.equal(auth.verifySessionToken(token + 'x'), false);
+
+  const logout = await callRoute('POST', '/api/auth/logout', {}, { origin: 'http://172.16.3.177:7788' });
+  assert.match(logout.headers['set-cookie'], /Max-Age=0/);
+
+  // 10 次失败后限流
+  for (let i = 0; i < 10; i += 1) {
+    const res = await callRoute('POST', '/api/auth/login', { password: 'bad-' + i });
+    assert.equal(res.statusCode, 401);
+  }
+  const locked = await callRoute('POST', '/api/auth/login', { password: 'right-pass' });
+  assert.equal(locked.statusCode, 429);
+});
+
+test('状态存储：schema 版本迁移、损坏备份与单实例文件锁', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-store-'));
+  try {
+    const migrated = migrateState({
+      items: { '1!1': { key: '1!1', maxRounds: 5 } },
+      runner: null,
+      runnerControl: {},
+      defaults: {},
+    }, { defaultMaxRounds: 10 });
+    assert.equal(migrated.state.schemaVersion, 2);
+    assert.equal(migrated.state.items['1!1'].maxRounds, 10);
+    assert.equal(migrated.changed, true);
+
+    const explicit = migrateState({
+      schemaVersion: 2,
+      items: { '1!1': { key: '1!1', maxRounds: 5 } },
+      defaults: { maxRounds: 10 },
+    }, { defaultMaxRounds: 10 });
+    assert.equal(explicit.state.items['1!1'].maxRounds, 5);
+    assert.equal(explicit.changed, false);
+
+    const stateFile = path.join(dir, 'state.json');
+    const lockA = acquireStateLock(stateFile);
+    assert.throws(() => acquireStateLock(stateFile), (err) => err.code === 'STATE_LOCKED');
+    lockA.release();
+    const lockB = acquireStateLock(stateFile);
+    lockB.release();
+
+    // 损坏状态文件：不应直接抛出，应备份并返回空状态
+    fs.writeFileSync(stateFile, '{bad json');
+    const store = createFileStateStore({ stateFile, defaultMaxRounds: 10, logger: { error() {} } });
+    const state = store.init();
+    assert.deepEqual(state.items, {});
+    const backups = fs.readdirSync(dir).filter((name) => name.includes('.corrupt-'));
+    assert.equal(backups.length, 1);
+    store.release();
+
+    // 并发互斥锁：同一 key 严格串行
+    const withKeyLock = createKeyedMutex();
+    let active = 0;
+    let maxActive = 0;
+    const log = [];
+    const jobs = Array.from({ length: 5 }, (_, index) => withKeyLock('k1', async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      log.push('start-' + index);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      log.push('end-' + index);
+      active -= 1;
+    }));
+    return Promise.all(jobs).then(() => {
+      assert.equal(maxActive, 1);
+      const events = log;
+      for (let i = 0; i < events.length; i += 2) {
+        assert.ok(events[i].startsWith('start-'));
+        assert.ok(events[i + 1].startsWith('end-'));
+      }
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1168,11 +1329,13 @@ test('旧状态恢复：round=0 且最近一次是预检暂停时，清除误写
       headers: auth,
       body: { projectId: 23, iid: 40907, enabled: true, skipEvaluate: true },
     });
+    const directAuth = createAuth({ password: 'admin-pass', runnerToken: 'secret-token', sessionSecret: 'test-session-secret' });
     const api2 = createReviewLoopApi({
       gitlabAvailable: true,
       stateFile: h.stateFile,
+      stateLock: false,
       token: 'secret-token',
-      allowedHosts: new Set(['172.16.3.177:7788']),
+      auth: directAuth,
       gitlabGet: h.gitlabGet,
       gitlabGetPages: h.gitlabGetPages,
       sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
@@ -1187,7 +1350,7 @@ test('旧状态恢复：round=0 且最近一次是预检暂停时，清除误写
     fs.writeFileSync(h.stateFile, JSON.stringify(raw));
     await api2.pollEnabledItems();
     const res = {};
-    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state', headers: createTestSessionHeader() }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
     const after = res.body.items['23!40907'];
     assert.equal(after.lastDispatchedSha, '');
     assert.equal(after.status, 'queued');
@@ -1228,19 +1391,22 @@ test('旧状态中的默认 5 轮首次迁移为 10，之后显式设置的 5 �
     raw.items['23!40907'].maxRounds = 5;
     delete raw.defaults;
     fs.writeFileSync(h.stateFile, JSON.stringify(raw));
+    const directAuth = createAuth({ password: 'admin-pass', runnerToken: 'secret-token', sessionSecret: 'test-session-secret' });
     const makeApi = () => createReviewLoopApi({
       gitlabAvailable: true,
       stateFile: h.stateFile,
+      stateLock: false,
       token: 'secret-token',
-      allowedHosts: new Set(['172.16.3.177:7788']),
+      auth: directAuth,
       gitlabGet: h.gitlabGet,
       gitlabGetPages: h.gitlabGetPages,
       defaultMaxRounds: 10,
       sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
     });
+    const sessionHeaders = createTestSessionHeader();
     const api2 = makeApi();
     const res = {};
-    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state', headers: sessionHeaders }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
     assert.equal(res.body.defaultMaxRounds, 10);
     assert.equal(res.body.items['23!40907'].maxRounds, 10);
 
@@ -1248,14 +1414,14 @@ test('旧状态中的默认 5 轮首次迁移为 10，之后显式设置的 5 �
     await api2.handleRequest(createMockReq({
       method: 'POST',
       urlPath: '/api/review-loop/watch',
-      headers: auth,
+      headers: { ...auth, ...sessionHeaders },
       body: { projectId: 23, iid: 40907, maxRounds: 5, skipEvaluate: true },
     }), setFive, new URL('/api/review-loop/watch', 'http://172.16.3.177:7788'));
     assert.equal(setFive.body.item.maxRounds, 5);
 
     const api3 = makeApi();
     const res3 = {};
-    await api3.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res3, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    await api3.handleRequest(createMockReq({ urlPath: '/api/review-loop/state', headers: sessionHeaders }), res3, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
     assert.equal(res3.body.items['23!40907'].maxRounds, 5);
   } finally {
     h.cleanup();
@@ -2559,18 +2725,20 @@ test('关联 issue 持久化到 state：服务重启后首屏仍直接带工单�
     assert.equal(saved.items['23!40907'].issue.subject, '持久化的主题 165000');
     // 模拟服务重启：新实例内存缓存为空，上游也暂时不可用
     let upstreamCalls = 0;
+    const directAuth = createAuth({ password: 'admin-pass', runnerToken: 'secret-token', sessionSecret: 'test-session-secret' });
     const api2 = createReviewLoopApi({
       gitlabAvailable: true,
       stateFile: h.stateFile,
+      stateLock: false,
       token: 'secret-token',
-      allowedHosts: new Set(['172.16.3.177:7788']),
+      auth: directAuth,
       gitlabGet: h.gitlabGet,
       gitlabGetPages: h.gitlabGetPages,
       redmineGetIssueSummary: async () => { upstreamCalls += 1; throw new Error('upstream down'); },
       sendJson: (res, status, data) => { res.statusCode = status; res.body = data; },
     });
     const res = {};
-    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state' }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
+    await api2.handleRequest(createMockReq({ urlPath: '/api/review-loop/state', headers: createTestSessionHeader() }), res, new URL('/api/review-loop/state', 'http://172.16.3.177:7788'));
     assert.equal(res.body.items['23!40907'].issue.subject, '持久化的主题 165000');
   } finally {
     h.cleanup();
@@ -2614,4 +2782,34 @@ test('工作台标签与逾期口径：不再生成 overdue 标签，标签文�
   );
   assert.ok(draftEntry.tags.some((t) => t.label === 'Draft CI 失败'));
   assert.ok(draftEntry.tags.some((t) => t.label === 'Draft 冲突'));
+});
+
+test('Runner 日志按数量与天数清理，保留最新文件且忽略非日志文件', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-logs-'));
+  try {
+    const now = 1_700_000_000_000;
+    const make = (name, ageDays) => {
+      const full = path.join(dir, name);
+      fs.writeFileSync(full, 'log');
+      const ts = (now - ageDays * 86400_000) / 1000;
+      fs.utimesSync(full, ts, ts);
+    };
+    make('mr-1-new.log', 1);
+    make('mr-2-mid.log', 5);
+    make('mr-3-old.log', 30);
+    make('other.txt', 100);
+    const result = pruneRunnerLogs(dir, { maxFiles: 10, maxAgeDays: 14, now: () => now });
+    assert.equal(result.removed, 1);
+    assert.equal(fs.existsSync(path.join(dir, 'mr-3-old.log')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'other.txt')), true);
+    make('mr-4-newer.log', 0.1);
+    make('mr-5-newest.log', 0.05);
+    const byCount = pruneRunnerLogs(dir, { maxFiles: 2, maxAgeDays: 0, now: () => now });
+    assert.equal(byCount.removed, 2);
+    assert.equal(fs.existsSync(path.join(dir, 'mr-2-mid.log')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'mr-4-newer.log')), true);
+    assert.equal(fs.existsSync(path.join(dir, 'mr-5-newest.log')), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

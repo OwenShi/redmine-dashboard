@@ -17,6 +17,7 @@ const os = require('os');
 const path = require('path');
 const { createWorkbenchApi } = require('./workbench-server');
 const { createReviewLoopApi } = require('./review-loop-server');
+const { createAuth } = require('./auth');
 
 // ────────────────────────────────────────────────────────────
 // 配置（环境变量优先）
@@ -409,12 +410,21 @@ async function withCache(key, ttl, force, producer, { swr = false } = {}) {
 // 响应工具
 // ────────────────────────────────────────────────────────────
 
+function writeSecurityHeaders(res, contentType) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // Alpine 通过 Function 求值 x-data 表达式，需要 'unsafe-eval'；静态资源与接口仍限定同源。
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  if (contentType) res.setHeader('Content-Type', contentType);
+}
+
 function sendJson(res, statusCode, data) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
+  writeSecurityHeaders(res, 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.writeHead(statusCode);
   res.end(body);
 }
 
@@ -426,7 +436,9 @@ function serveStatic(res, filePath, contentType) {
       return;
     }
     // no-store：禁止任何缓存（iOS Safari 对 no-cache 的再验证不总是遵守，导致更新后手机看不到新版本）
-    res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store' });
+    writeSecurityHeaders(res, contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.writeHead(200);
     res.end(data);
   });
 }
@@ -837,10 +849,27 @@ async function handleUser(res) {
 // HTTP 服务
 // ────────────────────────────────────────────────────────────
 
+function isLocalRequest(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const ip = String(req.socket?.remoteAddress || '');
+  const loopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  return loopback && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
+}
+
+const auth = createAuth({
+  password: process.env.WEB_PASSWORD || '',
+  runnerToken: process.env.REVIEW_LOOP_TOKEN || '',
+  sessionSecret: process.env.WEB_SESSION_SECRET || '',
+  secureCookie: process.env.WEB_COOKIE_SECURE === '1',
+  isLocalRequest,
+});
+const authEnabled = auth.authEnabled();
+
 const handleWorkbench = createWorkbenchApi({
   redmineUrl: REDMINE_URL, gitlabUrl: GITLAB_URL, gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
   redmineGet, gitlabGet, gitlabGetPages, gitlabSome, simplifyIssue, simplifyMr, getClosedStatusFlags, withCache,
   sendJson: (res, status, data) => sendJson(res, status, data),
+  isLocalRequest,
 });
 const reviewLoop = createReviewLoopApi({
   gitlabAvailable: Boolean(GITLAB_URL && GITLAB_TOKEN),
@@ -849,6 +878,7 @@ const reviewLoop = createReviewLoopApi({
   gitlabGetText,
   gitlabPut,
   redmineGetIssueSummary,
+  auth,
   sendJson: (res, status, data) => sendJson(res, status, data),
 });
 
@@ -866,12 +896,26 @@ const server = http.createServer(async (req, res) => {
   const query = Object.fromEntries(url.searchParams);
 
   try {
-    if (url.pathname.startsWith('/api/workbench/')) {
-      await handleWorkbench(req, res, url);
-      return;
+    if (url.pathname === '/api/auth/status'
+      || url.pathname === '/api/auth/login'
+      || url.pathname === '/api/auth/logout') {
+      if (await auth.handleAuthRoute(req, res, url)) return;
     }
     if (url.pathname.startsWith('/api/review-loop/')) {
+      // review-loop 自行区分浏览器会话与 Runner Token（/runner/* 不走会话校验）
       await reviewLoop.handleRequest(req, res, url);
+      return;
+    }
+    if (url.pathname.startsWith('/api/')) {
+      if (!auth.isAuthenticated(req)) {
+        return sendJson(res, 401, { error: '未登录或会话已过期', authRequired: true });
+      }
+      if (req.method !== 'GET' && !auth.checkOrigin(req)) {
+        return sendJson(res, 403, { error: '请求来源无效' });
+      }
+    }
+    if (url.pathname.startsWith('/api/workbench/')) {
+      await handleWorkbench(req, res, url);
       return;
     }
     switch (url.pathname) {
@@ -935,6 +979,10 @@ server.listen(PORT, HOST, () => {
   console.log(`  内网:   http://${HOST}:${PORT}`);
   console.log(`  Redmine: ${REDMINE_URL}`);
   console.log(`  GitLab:  ${GITLAB_URL || '未配置'} (token ${GITLAB_TOKEN ? '已配置' : '未配置，MR 状态不可用'})`);
-  console.log(`  Loop:    默认执行器 ${process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy'} · 最大 ${process.env.REVIEW_LOOP_MAX_ROUNDS || 5} 轮 (token ${process.env.REVIEW_LOOP_TOKEN ? '已配置' : '未配置，仅本机可写'})`);
+  console.log(`  Auth:    ${authEnabled ? '已启用管理员登录（WEB_PASSWORD）' : '未配置 WEB_PASSWORD，API 访问受本机来源限制'}`);
+  console.log(`  Loop:    默认执行器 ${process.env.REVIEW_LOOP_DEFAULT_RUNNER || 'agy'} · 最大 ${process.env.REVIEW_LOOP_MAX_ROUNDS || 10} 轮 (Runner Token ${process.env.REVIEW_LOOP_TOKEN ? '已配置' : '未配置，仅本机可写'})`);
   console.log(`  ────────────────────────────\n`);
 });
+
+process.on('SIGINT', () => { reviewLoop.releaseStateLock?.(); process.exit(0); });
+process.on('SIGTERM', () => { reviewLoop.releaseStateLock?.(); process.exit(0); });

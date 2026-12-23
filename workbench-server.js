@@ -120,7 +120,9 @@ async function listWorktrees(repositories) {
   return { worktrees: [...worktrees.values()], errors, configured: repositories.length > 0 };
 }
 
-const AI_REVIEW_HEADER_RE = /^\*\*[🔴🟠🟡🟢🔵]\s*\[(?:安全|逻辑|边界|规范)\]/u;
+// code-ai 的评论首行格式为 `**🔵 [分类] 标题**`；[分类] 不只限安全/逻辑/边界/规范，
+// 实测还出现过 优化/性能/竞态/效率/展示/i18n 等中文或英文标签，因此按“中文或英文类别词”整体识别。
+const AI_REVIEW_HEADER_RE = /^\*\*[🔴🟠🟡🟢🔵]\s*\[(?:[\u4e00-\u9fa5]{2,8}|[A-Za-z][A-Za-z0-9._-]{1,20})\]/u;
 
 function isCodeAiDiscussion(note, aiUser = 'code-ai') {
   if (!note || note.system) return false;
@@ -170,11 +172,9 @@ function recentComment(discussions, currentUser) {
 
 function createWorkbenchApi(deps) {
   const { redmineUrl, gitlabUrl, gitlabAvailable, redmineGet, gitlabGet, gitlabGetPages, gitlabSome,
-    simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson } = deps;
+    simplifyIssue, simplifyMr, getClosedStatusFlags, withCache, sendJson, isLocalRequest = () => false } = deps;
   const repositories = [...new Set((process.env.WORKBENCH_REPOS || '').split(path.delimiter)
     .map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item)))].slice(0, 12);
-  const allowedHosts = new Set((process.env.WORKBENCH_HOSTS || '').split(',')
-    .map((host) => host.trim().toLowerCase()).filter(Boolean));
   const configuredProject = (process.env.WORKBENCH_COMMIT_PROJECT || '').trim();
   const commitProject = PROJECT.test(configuredProject) ? configuredProject : '';
   const commitEmail = (process.env.WORKBENCH_COMMIT_EMAIL || '').trim().toLowerCase();
@@ -309,16 +309,14 @@ function createWorkbenchApi(deps) {
   return async (req, res, url) => {
     const isBatch = req.method === 'POST' && url.pathname === '/api/workbench/lookup-batch';
     if (req.method !== 'GET' && !isBatch) return sendJson(res, 405, { error: '工作台接口支持 GET' });
-    const access = workbenchAccess(req, allowedHosts);
+    const local = isLocalRequest(req);
     if (url.pathname === '/api/workbench/config') {
-      if (!access) return sendJson(res, 200, { enabled: false });
       return sendJson(res, 200, {
         enabled: true, redmineUrl, gitlabUrl, gitlabAvailable, commitProject, mrRolesAvailable: gitlabAvailable,
-        local: access === 'local',
-        worktreesConfigured: access === 'local' && repositories.length > 0,
+        local,
+        worktreesConfigured: local && repositories.length > 0,
       });
     }
-    if (!access) return sendJson(res, 403, { error: '此地址未启用工作台' });
     if (isBatch) {
       try {
         return await handleBatch(req, res);
@@ -335,7 +333,7 @@ function createWorkbenchApi(deps) {
     try {
       switch (url.pathname) {
         case '/api/workbench/worktrees':
-          if (access !== 'local') return sendJson(res, 403, { error: '请通过本机地址查看工作区' });
+          if (!local) return sendJson(res, 403, { error: '请通过本机地址查看工作区' });
           return sendJson(res, 200, await withCache('wb:worktrees', 15_000, force, () => listWorktrees(repositories)));
         case '/api/workbench/mr-roles': {
           if (!gitlabAvailable) return sendJson(res, 503, { error: '未配置 GitLab' });

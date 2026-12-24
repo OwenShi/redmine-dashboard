@@ -923,8 +923,17 @@ const server = http.createServer(async (req, res) => {
       case '/index.html':
         serveStatic(res, path.join(__dirname, 'index.html'), 'text/html; charset=utf-8');
         break;
+      case '/tokens.css':
+        serveStatic(res, path.join(__dirname, 'tokens.css'), 'text/css; charset=utf-8');
+        break;
+      case '/primitives.css':
+        serveStatic(res, path.join(__dirname, 'primitives.css'), 'text/css; charset=utf-8');
+        break;
       case '/board.css':
         serveStatic(res, path.join(__dirname, 'board.css'), 'text/css; charset=utf-8');
+        break;
+      case '/loop.css':
+        serveStatic(res, path.join(__dirname, 'loop.css'), 'text/css; charset=utf-8');
         break;
       case '/board.js':
         serveStatic(res, path.join(__dirname, 'board.js'), 'application/javascript; charset=utf-8');

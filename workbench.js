@@ -161,18 +161,28 @@ function parseDiscussionInline(text, bold, out) {
   }
 }
 
-function parseDiscussionSegments(raw) {
+function splitTitlePrefix(title) {
+  const text = String(title || '').trim();
+  const match = text.match(/^((?:【[^】]{1,40}】\s*)+)(.+)$/);
+  if (!match) return { prefix: '', body: text };
+  const prefix = match[1].trim();
+  const body = match[2].trim();
+  return body ? { prefix, body } : { prefix: '', body: text };
+}
+
+function parseDiscussionTextBlock(raw, out) {
   const cleaned = String(raw || '')
     .replace(/\r\n/g, '\n')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '· ')
     .replace(/\n{2,}/g, '\n')
     .trim();
-  if (!cleaned) return [];
+  if (!cleaned) return;
   const lines = cleaned.split('\n').filter((line) => line.trim() !== '');
-  const out = [];
   lines.forEach((line, lineIdx) => {
-    if (lineIdx > 0) out.push({ type: 'br', text: '' });
+    if (lineIdx > 0) {
+      out.push({ type: /^(Desc|Fix|原因|建议|问题)\s*[:：]/i.test(line.trim()) ? 'gap' : 'br', text: '' });
+    }
     const parts = line.split(/(\*\*[^*\n]+\*\*)/g);
     for (const part of parts) {
       if (!part) continue;
@@ -183,6 +193,33 @@ function parseDiscussionSegments(raw) {
       }
     }
   });
+}
+
+function parseDiscussionSegments(raw) {
+  const input = String(raw || '').replace(/\r\n/g, '\n');
+  if (!input.trim()) return [];
+  const fenceRe = /```([^\n`]*)\n?([\s\S]*?)```/g;
+  const out = [];
+  let cursor = 0;
+  let match;
+  while ((match = fenceRe.exec(input)) !== null) {
+    if (match.index > cursor) {
+      const before = input.slice(cursor, match.index);
+      const beforeCount = out.length;
+      parseDiscussionTextBlock(before, out);
+      if (beforeCount > 0 && out.length > beforeCount) {
+        out.splice(beforeCount, 0, { type: 'gap', text: '' });
+      }
+    }
+    const lang = (match[1] || '').trim();
+    const code = (match[2] || '').replace(/^\n+|\n+$/g, '');
+    if (code) out.push({ type: 'codeblock', lang, text: code });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < input.length) {
+    const rest = input.slice(cursor);
+    parseDiscussionTextBlock(rest, out);
+  }
   return out;
 }
 const MR_ROLE_LABELS = { author: '创建', assignee: '指派', reviewer: '评审', contributor: '有提交' };
@@ -803,9 +840,10 @@ function workbench() {
       if (wb.loading && !wb.initialReady) return;
       const entries = this.wbSortEntries(this.buildWorkbenchEntries());
       const query = wb.search.trim().toLowerCase().replace(/^#(?=\d)/, '');
+      if (wb.scope === 'followed') wb.scope = 'all';
       const visible = entries.filter((entry) => {
         if (!entry.inQueue) return false;
-        if (wb.scope !== 'all' && !(wb.scope === 'mine' ? entry.mine : entry.followed)) return false;
+        if (wb.scope === 'mine' && !entry.mine) return false;
         if (wb.project && wb.project !== entry.projectKey) return false;
         if (wb.version && wb.version !== entry.versionKey) return false;
         if (wb.role && !entry.roles.includes(wb.role)) return false;
@@ -866,10 +904,10 @@ function workbench() {
     get wbActiveEntry() { return this.wb.active; },
     get wbMobileFilterCount() {
       const wb = this.wb;
-      return [wb.project, wb.version, wb.sort !== 'urgency', wb.scope !== 'all', wb.role, wb.viewId].filter(Boolean).length;
+      return [wb.project, wb.version, wb.sort !== 'urgency', wb.scope !== 'all', wb.role].filter(Boolean).length;
     },
     get wbExtraFilterCount() {
-      return (this.wb.scope !== 'all' ? 1 : 0) + (this.wb.role ? 1 : 0) + (this.wb.viewId ? 1 : 0);
+      return (this.wb.sort !== 'urgency' ? 1 : 0) + (this.wb.scope !== 'all' ? 1 : 0) + (this.wb.role ? 1 : 0);
     },
     get wbActiveList() {
       const group = this.wbQueueGroups.find((item) => item.key === this.wb.queue);
@@ -1210,14 +1248,20 @@ function workbench() {
     },
     async loadReviewLoopState() {
       if (!this.hasWorkbench) return;
-      try {
-        const data = await this.reviewLoopApi('/api/review-loop/state');
-        if (data) this.applyReviewLoopState(data);
-        this.scheduleReviewLoopRefresh();
-      } catch (err) {
-        this.wb.reviewLoop.error = err.message;
-        this.scheduleReviewLoopRefresh({ failed: true });
-      }
+      if (this._reviewLoopInFlight) return this._reviewLoopInFlight;
+      this._reviewLoopInFlight = (async () => {
+        try {
+          const data = await this.reviewLoopApi('/api/review-loop/state');
+          if (data) this.applyReviewLoopState(data);
+          this.scheduleReviewLoopRefresh();
+        } catch (err) {
+          this.wb.reviewLoop.error = err.message;
+          this.scheduleReviewLoopRefresh({ failed: true });
+        } finally {
+          this._reviewLoopInFlight = null;
+        }
+      })();
+      return this._reviewLoopInFlight;
     },
     scheduleReviewLoopRefresh({ failed = false } = {}) {
       if (typeof window === 'undefined') return;
@@ -1623,6 +1667,9 @@ function workbench() {
     },
     parseDiscussionSegments(raw) {
       return parseDiscussionSegments(raw);
+    },
+    splitTitlePrefix(title) {
+      return splitTitlePrefix(title);
     },
     reviewLoopCoreCiLabel(item) {
       const st = item?.diagnostics?.coreCi?.status;
@@ -2548,6 +2595,6 @@ function workbench() {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
-    parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf,
+    parseDiscussionSegments, splitTitlePrefix, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf,
   };
 }

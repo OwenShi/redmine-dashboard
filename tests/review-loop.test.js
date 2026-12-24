@@ -36,7 +36,7 @@ const {
   summarizeDirtyEntries,
   gitDirtyStatus,
 } = require('../review-loop-runner');
-const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf } = require('../workbench');
+const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, splitTitlePrefix, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -2870,4 +2870,33 @@ test('人工评论批次修复：discussionIds 只提交选中的评论；空数
   } finally {
     h.cleanup();
   }
+});
+
+test('DevFlow v4：parseDiscussionSegments 代码块与段落间距 + splitTitlePrefix', () => {
+  const segs = parseDiscussionSegments('**问题** 说明\nDesc: 这里有说明\n```suggestion:-0+0\nconst a = 1;\n```\nFix: 改成这样');
+  assert.deepEqual(segs, [
+    { type: 'strong', text: '问题' },
+    { type: 'text', text: ' 说明' },
+    { type: 'gap', text: '' },
+    { type: 'text', text: 'Desc: 这里有说明' },
+    { type: 'codeblock', lang: 'suggestion:-0+0', text: 'const a = 1;' },
+    { type: 'text', text: 'Fix: 改成这样' },
+  ]);
+
+  assert.deepEqual(splitTitlePrefix('【QingCloud/缓存框架优化】 青云 VM 渐进搜索'), {
+    prefix: '【QingCloud/缓存框架优化】',
+    body: '青云 VM 渐进搜索',
+  });
+  assert.deepEqual(splitTitlePrefix('【DMDB】【前端】逻辑备份对齐 PG'), {
+    prefix: '【DMDB】【前端】',
+    body: '逻辑备份对齐 PG',
+  });
+  assert.deepEqual(splitTitlePrefix('适配CDM的任意时间点恢复'), {
+    prefix: '',
+    body: '适配CDM的任意时间点恢复',
+  });
+  assert.deepEqual(splitTitlePrefix('【仅有前缀】'), {
+    prefix: '',
+    body: '【仅有前缀】',
+  });
 });

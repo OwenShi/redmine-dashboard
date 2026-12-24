@@ -91,6 +91,7 @@ function dashboard() {
     menuIndex: -1,
     shortcutsOpen: false,
     drawerKey: '',
+    boardStatsExpanded: false,
     board: { groups: [], projects: [], statusCounts: {}, attentionCounts: {}, total: 0, linked: 0 },
     attentionShortcuts: [
 
@@ -250,7 +251,7 @@ function dashboard() {
       if (this.tab === 'loop' && this.hasWorkbench) { this.loadReviewLoopState(); this.scheduleReviewLoopRefresh(); }
       if (this.tab === 'workbench' || params.has('queue') || params.has('project') || params.has('q') || params.has('tags') || params.has('selected')) {
         const wb = this.wb;
-        wb.section = params.get('section') === 'brief' ? 'brief' : 'queue';
+        wb.section = 'queue';
         const queue = params.get('queue');
         wb.queue = ['action', 'waiting', 'done'].includes(queue) ? queue : 'action';
         wb.project = params.get('project') || '';
@@ -536,6 +537,9 @@ function dashboard() {
     get boardProjectLabel() {
       if (!this.filterProject) return '全部项目';
       return this.board.projects.find((p) => p.key === this.filterProject)?.name || '全部项目';
+    },
+    get boardTrackerLabel() {
+      return this.filterTracker === '*' ? '全部类型' : this.filterTracker;
     },
 
     // ── 侧滑详情抽屉（看板）──
@@ -1085,6 +1089,27 @@ function dashboard() {
   };
   return Object.defineProperties(dashboardState, Object.getOwnPropertyDescriptors(workbench()));
 }
+
+function mountSharedDetailTemplates() {
+  if (typeof document === 'undefined') return;
+  const tpl = document.getElementById('tpl-entry-detail-body');
+  if (!tpl) return;
+  const walk = (root) => {
+    const slots = root.querySelectorAll ? root.querySelectorAll('[data-detail-body-slot]') : [];
+    for (const slot of slots) {
+      slot.replaceWith(tpl.content.cloneNode(true));
+    }
+    const templates = root.querySelectorAll ? root.querySelectorAll('template') : [];
+    for (const childTpl of templates) {
+      if (childTpl.id !== 'tpl-entry-detail-body' && childTpl.content) {
+        walk(childTpl.content);
+      }
+    }
+  };
+  walk(document);
+}
+
+mountSharedDetailTemplates();
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { statusOrderRank, priorityWeight, extractMrRefIds, sortBoardIssues };

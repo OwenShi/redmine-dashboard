@@ -150,13 +150,25 @@ function parseAgyModelsOutput(rawText) {
 }
 
 function detectClaudeModels(homeDir = os.homedir(), env = process.env) {
-  const seen = new Set();
-  const models = [];
-  const add = (id, label = '') => {
-    const cleanId = typeof id === 'string' ? id.trim() : '';
-    if (!cleanId || /your-demo-model/i.test(cleanId) || seen.has(cleanId)) return;
-    seen.add(cleanId);
-    models.push({ id: cleanId, label: label ? `${label} (${cleanId})` : cleanId });
+  const order = [];
+  const rolesByModel = new Map();
+  const aliasTargets = new Map();
+  const cleanModel = (id) => {
+    const val = typeof id === 'string' ? id.trim() : '';
+    if (!val || /your-demo-model/i.test(val)) return '';
+    return val;
+  };
+  const register = (id, role = '') => {
+    const cleanId = cleanModel(id);
+    if (!cleanId) return;
+    if (!rolesByModel.has(cleanId)) {
+      rolesByModel.set(cleanId, []);
+      order.push(cleanId);
+    }
+    if (role) {
+      const roles = rolesByModel.get(cleanId);
+      if (!roles.includes(role)) roles.push(role);
+    }
   };
 
   try {
@@ -164,13 +176,25 @@ function detectClaudeModels(homeDir = os.homedir(), env = process.env) {
     if (fs.existsSync(settingsPath)) {
       const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.model === 'string') add(parsed.model, 'settings 默认');
+        if (typeof parsed.model === 'string') register(parsed.model, '默认');
         if (parsed.env && typeof parsed.env === 'object') {
-          for (const [key, val] of Object.entries(parsed.env)) {
-            if (/_MODEL$/i.test(key) && typeof val === 'string') {
-              const shortRole = key.replace(/^ANTHROPIC_(?:DEFAULT_)?/i, '').replace(/_MODEL$/i, '').toLowerCase();
-              add(val, shortRole || 'env');
+          if (typeof parsed.env.ANTHROPIC_MODEL === 'string') register(parsed.env.ANTHROPIC_MODEL, '默认');
+          for (const [alias, envKey] of [
+            ['opus', 'ANTHROPIC_DEFAULT_OPUS_MODEL'],
+            ['sonnet', 'ANTHROPIC_DEFAULT_SONNET_MODEL'],
+            ['haiku', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'],
+          ]) {
+            const target = cleanModel(parsed.env[envKey]);
+            if (target) {
+              aliasTargets.set(alias, target);
+              register(target, alias);
             }
+          }
+          for (const [key, val] of Object.entries(parsed.env)) {
+            if (!/_MODEL$/i.test(key) || typeof val !== 'string') continue;
+            if (['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'].includes(key)) continue;
+            const shortRole = key.replace(/^ANTHROPIC_(?:DEFAULT_)?/i, '').replace(/_MODEL$/i, '').toLowerCase();
+            register(val, shortRole);
           }
         }
       }
@@ -180,12 +204,62 @@ function detectClaudeModels(homeDir = os.homedir(), env = process.env) {
   }
 
   if (typeof env.CLAUDE_MODELS === 'string' && env.CLAUDE_MODELS.trim()) {
-    for (const item of env.CLAUDE_MODELS.split(',')) add(item);
+    for (const item of env.CLAUDE_MODELS.split(',')) register(item);
   }
+
+  const models = order.map((id) => {
+    const roles = rolesByModel.get(id) || [];
+    return {
+      id,
+      label: roles.length ? `${id}（${roles.join(' / ')}）` : id,
+    };
+  });
+
+  // 仅保留未被 settings.json 显式映射到具体模型的标准别名，避免中转场景下出现重复黑盒别名
   for (const alias of ['opus', 'sonnet', 'haiku']) {
-    add(alias, `别名 ${alias}`);
+    if (aliasTargets.has(alias) || rolesByModel.has(alias)) continue;
+    models.push({ id: alias, label: `${alias}（官方别名）` });
   }
   return models;
+}
+
+function detectCliDefaults(homeDir = os.homedir(), env = process.env) {
+  let agyDefault = '';
+  let claudeDefault = '';
+
+  try {
+    const agySettingsPath = path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+    if (fs.existsSync(agySettingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(agySettingsPath, 'utf8'));
+      if (parsed && typeof parsed.model === 'string') {
+        agyDefault = parsed.model.trim().slice(0, 120);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const claudeSettingsPath = path.join(homeDir, '.claude', 'settings.json');
+    let model = '';
+    let effort = '';
+    if (fs.existsSync(claudeSettingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        model = String(parsed.model || parsed.env?.ANTHROPIC_MODEL || '').trim();
+        effort = String(parsed.env?.CLAUDE_CODE_EFFORT_LEVEL || '').trim();
+      }
+    }
+    if (!model && typeof env.ANTHROPIC_MODEL === 'string') model = env.ANTHROPIC_MODEL.trim();
+    if (!effort && typeof env.CLAUDE_CODE_EFFORT_LEVEL === 'string') effort = env.CLAUDE_CODE_EFFORT_LEVEL.trim();
+    if (model && !/your-demo-model/i.test(model)) {
+      claudeDefault = (effort ? `${model} · ${effort}` : model).slice(0, 120);
+    }
+  } catch {
+    // ignore
+  }
+
+  return { agy: agyDefault, claude: claudeDefault };
 }
 
 async function detectAgyModels(cliBins, childEnv) {
@@ -1292,6 +1366,7 @@ async function startRunner() {
     agy: [],
     claude: cliBins.claude ? detectClaudeModels() : [],
   };
+  const cliDefaults = detectCliDefaults();
   const logDir = path.join(os.homedir(), '.local', 'state', 'mr-review-loop', 'logs');
   fs.mkdirSync(logDir, { recursive: true });
   pruneRunnerLogs(logDir, {
@@ -1458,6 +1533,7 @@ async function startRunner() {
     if (trees) {
       payload.worktrees = [...trees.keys()];
       payload.models = availableModels;
+      payload.defaultModels = cliDefaults;
     }
     const res = await requestJson(dashboardUrl, '/api/review-loop/runner/heartbeat', {
       method: 'POST',
@@ -1732,6 +1808,7 @@ module.exports = {
   buildChildEnv,
   parseAgyModelsOutput,
   detectClaudeModels,
+  detectCliDefaults,
   buildSingleRoundPrompt,
   buildRunnerCommand,
   parseLoopResult,

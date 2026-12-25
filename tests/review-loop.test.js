@@ -26,6 +26,7 @@ const {
   detectCli,
   parseAgyModelsOutput,
   detectClaudeModels,
+  detectCliDefaults,
   isValidBranchName,
   worktreeTargetPath,
   prepareWorktreeForBranch,
@@ -36,7 +37,7 @@ const {
   summarizeDirtyEntries,
   gitDirtyStatus,
 } = require('../review-loop-runner');
-const { workbenchEntry, wbRowSeverity, parseDiscussionSegments, splitTitlePrefix, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf } = require('../workbench');
+const { workbench, workbenchEntry, wbRowSeverity, parseDiscussionSegments, splitTitlePrefix, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf } = require('../workbench');
 
 function createMockReq({ method = 'GET', urlPath = '/', host = '172.16.3.177:7788', remoteAddress = '172.16.3.10', headers = {}, body } = {}) {
   const req = new EventEmitter();
@@ -2414,12 +2415,19 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'rl-claude-home-'));
   try {
     fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({
+      model: 'Gemini Helium (XHigh)',
+    }));
     fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({
       model: 'opus[1m]',
       env: {
         ANTHROPIC_API_KEY: 'sk-secret-must-not-appear',
         ANTHROPIC_DEFAULT_DEMO_MODEL: 'your-demo-model-name-here',
         ANTHROPIC_MODEL: 'deepseek-v4.1-flash',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-v4.1-flash',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5',
+        CLAUDE_CODE_EFFORT_LEVEL: 'max',
       },
     }));
     const claudeModels = detectClaudeModels(fakeHome, { CLAUDE_MODELS: 'custom-claude-x' });
@@ -2427,9 +2435,19 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
     assert.equal(serialized.includes('sk-secret'), false);
     assert.equal(serialized.includes('your-demo-model'), false);
     assert.ok(claudeModels.some((m) => m.id === 'opus[1m]'));
-    assert.ok(claudeModels.some((m) => m.id === 'deepseek-v4.1-flash'));
+    assert.ok(claudeModels.some((m) => m.id === 'deepseek-v4.1-flash' && m.label.includes('opus')));
+    assert.ok(claudeModels.some((m) => m.id === 'claude-haiku-5-5' && m.label.includes('haiku')));
     assert.ok(claudeModels.some((m) => m.id === 'custom-claude-x'));
+    // 已被 settings.json 显式覆盖的 opus / haiku 不再重复输出黑盒别名；未覆盖的 sonnet 仍保留
+    assert.equal(claudeModels.some((m) => m.id === 'opus'), false);
+    assert.equal(claudeModels.some((m) => m.id === 'haiku'), false);
     assert.ok(claudeModels.some((m) => m.id === 'sonnet'));
+
+    const defaults = detectCliDefaults(fakeHome, {});
+    assert.deepEqual(defaults, {
+      agy: 'Gemini Helium (XHigh)',
+      claude: 'opus[1m] · max',
+    });
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -2447,12 +2465,16 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
         capabilities: ['agy', 'claude'],
         models: {
           agy: [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }],
-          claude: [{ id: 'opus[1m]', label: 'settings 默认 (opus[1m])' }],
+          claude: [{ id: 'opus[1m]', label: 'opus[1m]（默认）' }],
+        },
+        defaultModels: {
+          agy: 'Gemini Helium (XHigh)',
+          claude: 'deepseek-v4.1-flash · max',
         },
         busyJobId: '',
       },
     });
-    // 运行期轻心跳不传 models 时，不应清空已有 models
+    // 运行期轻心跳不传 models / defaultModels 时，不应清空已有值
     await h.call({
       method: 'POST',
       urlPath: '/api/review-loop/runner/heartbeat',
@@ -2462,6 +2484,20 @@ test('模型列表探测与心跳过滤：parseAgyModelsOutput、detectClaudeMod
     const stateRes = await h.call({ method: 'GET', urlPath: '/api/review-loop/state' });
     assert.equal(stateRes.body.runner.models.agy[0].id, 'gemini-4-neon-high');
     assert.equal(stateRes.body.runner.models.claude[0].id, 'opus[1m]');
+    assert.deepEqual(stateRes.body.runner.defaultModels, {
+      agy: 'Gemini Helium (XHigh)',
+      claude: 'deepseek-v4.1-flash · max',
+    });
+
+    // 前端默认模型文案与历史值标注
+    const vm = workbench();
+    vm.wb.reviewLoop.runner = stateRes.body.runner;
+    assert.equal(vm.reviewLoopDefaultModelLabel('agy'), 'CLI 默认 · Gemini Helium (XHigh)');
+    assert.equal(vm.reviewLoopDefaultModelLabel('claude'), 'CLI 默认 · deepseek-v4.1-flash · max');
+    vm.wb.reviewLoop.items['23!41222'] = { key: '23!41222', projectId: 23, iid: 41222, runner: 'claude', model: 'legacy-old' };
+    const opts = vm.reviewLoopModelOptions({ project_id: 23, iid: 41222 });
+    assert.equal(opts[0].id, 'legacy-old');
+    assert.equal(opts[0].label, 'legacy-old（当前列表未含）');
 
     // 验证 run-now / reset / DELETE 兼容带 mr: 前缀的 key
     await h.call({
@@ -2899,4 +2935,72 @@ test('DevFlow v4：parseDiscussionSegments 代码块与段落间距 + splitTitle
     prefix: '',
     body: '【仅有前缀】',
   });
+});
+
+test('paused_human 过期讨论缓存：主操作按钮兜底保留且自动按巡检时间戳重拉讨论', async () => {
+  const vm = workbench();
+  const calls = [];
+  const fixCalls = [];
+  vm.loadWorkbenchDiscussions = (mr, force) => {
+    calls.push({ mr, force });
+  };
+  vm.fixReviewLoopHumanBatch = (key, ids) => {
+    fixCalls.push({ key, ids });
+  };
+
+  const item = {
+    key: '23!41382',
+    projectId: 23,
+    iid: 41382,
+    status: 'paused_human',
+    humanCount: 1,
+    diagnostics: { discussions: { humanCount: 1, actionableAiCount: 0 } },
+    lastCheckedAt: '2026-12-25T06:27:00.000Z',
+  };
+  const dKey = vm.reviewLoopDiscussionsKey(item);
+
+  // 场景 1：工作台曾缓存过旧讨论（当时无人类评论，仅含 AI 评论或空数组）
+  vm.wb.discussions[dKey] = [{ id: 10, discussionId: 'ai-1', isAiReview: true, author: 'code-ai', excerpt: 'ai' }];
+  assert.equal(vm.reviewLoopPrimaryLabel(item), '修复这 1 条评论');
+  await vm.runReviewLoopPrimaryAction(item);
+  assert.deepEqual(fixCalls, [{ key: '23!41382', ids: undefined }]);
+
+  // 自动检测过期缓存并强制重拉；同一巡检时间戳内不重复触发
+  vm.ensureReviewLoopDiscussions(item);
+  vm.ensureReviewLoopDiscussions(item);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { mr: { project_id: 23, iid: 41382 }, force: true });
+
+  // 新一轮巡检更新 lastCheckedAt 后会再次刷新讨论
+  item.lastCheckedAt = '2026-12-25T06:30:00.000Z';
+  vm.ensureReviewLoopDiscussions(item);
+  assert.equal(calls.length, 2);
+
+  // 场景 2：刷新拿到真实人类评论后恢复子集勾选与全取消隐藏
+  vm.wb.discussions[dKey] = [
+    { id: 20, discussionId: 'human-1', isAiReview: false, author: 'alice', excerpt: '请改一下' },
+    { id: 21, discussionId: 'human-2', isAiReview: false, author: 'bob', excerpt: '边界处理' },
+  ];
+  assert.equal(vm.reviewLoopPrimaryLabel(item), '修复选中的 2 条评论');
+  vm.toggleReviewLoopHumanPick(item, 'human-1');
+  assert.equal(vm.reviewLoopPrimaryLabel(item), '修复选中的 1 条评论');
+  await vm.runReviewLoopPrimaryAction(item);
+  assert.deepEqual(fixCalls[1], { key: '23!41382', ids: ['human-2'] });
+
+  // 人工主动取消全部勾选时隐藏主按钮
+  vm.toggleReviewLoopHumanPick(item, 'human-2');
+  assert.equal(vm.reviewLoopPrimaryLabel(item), '');
+
+  // 人类评论 Markdown 解析与折叠判断
+  const mdSegs = parseDiscussionSegments('**🟡 规范:** `validator()` 在 `poolError` 存在时返回 `{ status: false }`。');
+  assert.deepEqual(mdSegs.slice(0, 4), [
+    { type: 'strong', text: '🟡 规范:' },
+    { type: 'text', text: ' ' },
+    { type: 'code', text: 'validator()' },
+    { type: 'text', text: ' 在 ' },
+  ]);
+  assert.equal(vm.isReviewLoopDiscussionCollapsible({ excerpt: '简短意见', truncated: false }), false);
+  assert.equal(vm.isReviewLoopDiscussionCollapsible({ excerpt: 'a'.repeat(380), truncated: false }), true);
+  assert.equal(vm.isReviewLoopDiscussionCollapsible({ excerpt: '行1\n行2\n行3\n行4', truncated: false }), true);
+  assert.equal(vm.isReviewLoopDiscussionCollapsible({ excerpt: '含代码\n```js\na()\n```', truncated: false }), true);
 });

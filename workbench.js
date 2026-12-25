@@ -484,6 +484,7 @@ function workbench() {
         selectedKey: '',
         mobileDetailOpen: false,
         humanPick: {},
+        discussionSyncedAt: {},
         defaultRunnerChoice: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_RUNNER_KEY)) || '',
         defaultModels: {
           agy: (typeof localStorage !== 'undefined' && localStorage.getItem(REVIEW_LOOP_MODEL_AGY_KEY)) || '',
@@ -1200,6 +1201,12 @@ function workbench() {
 
     toggleDiscussionExpanded(id) { this.wb.expandedDiscussions[id] = !this.wb.expandedDiscussions[id]; },
     isDiscussionExpanded(id) { return Boolean(this.wb.expandedDiscussions[id]); },
+    isReviewLoopDiscussionCollapsible(d) {
+      if (!d) return false;
+      const text = String(d.excerpt || '');
+      const lineBreaks = (text.match(/\n/g) || []).length;
+      return Boolean(d.truncated || text.length > 360 || lineBreaks >= 3 || text.includes('```'));
+    },
     workbenchMrKey(mr) { return refKey(mrRef(mr)); },
     reviewLoopMrKey(mr) { return mr ? String(mr.project_id) + '!' + String(mr.iid) : ''; },
     wbDiscussionLabel(state) {
@@ -1475,8 +1482,12 @@ function workbench() {
       if (this.reviewLoopNeedsWorktree(item)) return item.worktreeRequest ? '准备 worktree…' : '准备 worktree';
       if (item.status === 'paused_human') {
         const loaded = this.reviewLoopHumanDiscussions(item);
-        const count = loaded ? this.reviewLoopHumanSelectedIds(item).length : this.reviewLoopBatchCount(item);
-        return count > 0 ? `修复选中的 ${count} 条评论` : '';
+        if (loaded && loaded.length > 0) {
+          const count = this.reviewLoopHumanSelectedIds(item).length;
+          return count > 0 ? `修复选中的 ${count} 条评论` : '';
+        }
+        const fallback = this.reviewLoopBatchCount(item);
+        return fallback > 0 ? `修复这 ${fallback} 条评论` : '';
       }
       if (item.status === 'paused_max_rounds') return '重置轮次并继续';
       if (item.status === 'paused_dirty_worktree') return item.worktreeCleanRequest ? '清理并重试…' : '暂存改动并重试';
@@ -1491,9 +1502,12 @@ function workbench() {
       if (this.reviewLoopNeedsWorktree(item)) return this.prepareReviewLoopWorktree(key);
       if (item.status === 'paused_human') {
         const loaded = this.reviewLoopHumanDiscussions(item);
-        const ids = loaded ? this.reviewLoopHumanSelectedIds(item) : undefined;
-        if (loaded && !ids.length) return undefined;
-        return this.fixReviewLoopHumanBatch(key, ids);
+        if (loaded && loaded.length > 0) {
+          const ids = this.reviewLoopHumanSelectedIds(item);
+          if (!ids.length) return undefined;
+          return this.fixReviewLoopHumanBatch(key, ids);
+        }
+        return this.fixReviewLoopHumanBatch(key);
       }
       if (item.status === 'paused_max_rounds') return this.resetReviewLoopKey(key);
       if (item.status === 'paused_confirm_resolve') return this.resolveReviewLoopDiscussions(key);
@@ -1714,6 +1728,11 @@ function workbench() {
         || this.wb.reviewLoop.defaultRunner
         || 'agy';
     },
+    reviewLoopDefaultModelLabel(runner) {
+      const target = runner === 'claude' ? 'claude' : 'agy';
+      const actual = String(this.wb.reviewLoop.runner?.defaultModels?.[target] || '').trim();
+      return actual ? `CLI 默认 · ${actual}` : 'CLI 默认（Runner 本机）';
+    },
     reviewLoopModelsFor(runner) {
       const target = runner === 'claude' ? 'claude' : 'agy';
       const reported = this.wb.reviewLoop.runner?.models?.[target];
@@ -1725,7 +1744,7 @@ function workbench() {
       const list = [...this.reviewLoopModelsFor(runner)];
       const selected = this.reviewLoopModelChoice(mr);
       if (selected && !list.some((item) => item.id === selected)) {
-        list.unshift({ id: selected, label: selected });
+        list.unshift({ id: selected, label: `${selected}（当前列表未含）` });
       }
       return list;
     },
@@ -2033,6 +2052,7 @@ function workbench() {
           body: { key },
         });
         this.applyReviewLoopState(data.state);
+        if (data.item?.status === 'paused_human') this.refreshReviewLoopDiscussions(data.item);
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(data.item?.lastReason || '已刷新跟进状态');
       } catch (err) {
@@ -2064,11 +2084,25 @@ function workbench() {
       const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
       this.wb.reviewLoop.humanPick[key] = next;
     },
+    refreshReviewLoopDiscussions(item) {
+      if (!item || item.status !== 'paused_human') return;
+      const mr = this.reviewLoopItemAsMr(item);
+      const key = this.workbenchMrKey(mr);
+      this.wb.reviewLoop.discussionSyncedAt[key] = String(item.lastCheckedAt || item.updatedAt || '');
+      return this.loadWorkbenchDiscussions(mr, true);
+    },
     ensureReviewLoopDiscussions(item) {
       if (!item || item.status !== 'paused_human') return;
       const mr = this.reviewLoopItemAsMr(item);
       const key = this.workbenchMrKey(mr);
-      if (this.wb.discussions[key] !== undefined || this.wb.discussionBusy[key] || this.wb.discussionErrors[key]) return;
+      if (this.wb.discussionBusy[key]) return;
+      const stamp = String(item.lastCheckedAt || item.updatedAt || '');
+      const syncedAt = this.wb.reviewLoop.discussionSyncedAt[key];
+      const expectedHuman = Math.max(0, Number(item?.diagnostics?.discussions?.humanCount ?? item?.humanCount ?? 0) || 0);
+      const cached = this.reviewLoopHumanDiscussions(item);
+      const stale = cached === null || (expectedHuman > 0 && cached.length !== expectedHuman) || (stamp && syncedAt !== stamp);
+      if (!stale || (syncedAt !== undefined && syncedAt === stamp)) return;
+      this.wb.reviewLoop.discussionSyncedAt[key] = stamp;
       this.loadWorkbenchDiscussions(mr, true);
     },
     reviewLoopDirtyPreviewLines(item) {
@@ -2140,6 +2174,7 @@ function workbench() {
           body: { key },
         });
         this.applyReviewLoopState(data.state);
+        if (data.item?.status === 'paused_human') this.refreshReviewLoopDiscussions(data.item);
         this.scheduleReviewLoopRefresh();
         this.setWorkbenchNotice(data.item?.lastReason || '已刷新跟进状态');
       } catch (err) {
@@ -2594,7 +2629,7 @@ function workbench() {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
+    workbench, workbenchEntry, wbCalendarDay, wbDaysUntilDue, wbPriorityRank, wbRowSeverity,
     parseDiscussionSegments, splitTitlePrefix, STALE_DRAFT_DAYS, mergeReviewLoopItems, worktreeCleanCommand, reviewLoopBucketOf,
   };
 }

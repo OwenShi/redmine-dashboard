@@ -427,6 +427,7 @@ function createReviewLoopApi(deps = {}) {
         capabilities: [],
         worktrees: [],
         models: { agy: [], claude: [] },
+        defaultModels: { agy: '', claude: '' },
         busyJobId: '',
         lastSeenAt: null,
         paused: Boolean(control.paused),
@@ -437,6 +438,7 @@ function createReviewLoopApi(deps = {}) {
     const lastSeenMs = Date.parse(state.runner.lastSeenAt || '') || 0;
     return {
       models: { agy: [], claude: [] },
+      defaultModels: { agy: '', claude: '' },
       ...state.runner,
       online: Boolean(lastSeenMs && now() - lastSeenMs <= RUNNER_ONLINE_MS),
       paused: Boolean(control.paused),
@@ -1708,6 +1710,12 @@ function createReviewLoopApi(deps = {}) {
             claude: sanitizeModelList(body.models.claude),
           }
         : (state.runner?.models || { agy: [], claude: [] });
+      const nextDefaultModels = body.defaultModels && typeof body.defaultModels === 'object'
+        ? {
+            agy: shortText(body.defaultModels.agy, 120),
+            claude: shortText(body.defaultModels.claude, 120),
+          }
+        : (state.runner?.defaultModels || { agy: '', claude: '' });
       const reportedWorktrees = Array.isArray(body.worktrees) ? body.worktrees.slice(0, 100) : null;
       state.runner = {
         name: String(body.name || 'mac-runner').slice(0, 80),
@@ -1717,6 +1725,7 @@ function createReviewLoopApi(deps = {}) {
         capabilities: Array.isArray(body.capabilities) ? body.capabilities.filter((c) => VALID_RUNNERS.has(c)) : [],
         worktrees: reportedWorktrees || (state.runner?.worktrees || []),
         models: nextModels,
+        defaultModels: nextDefaultModels,
         busyJobId,
         lastSeenAt: stamp,
       };

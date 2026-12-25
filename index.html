@@ -562,21 +562,22 @@
             <div class="lp-field">
               <label for="wb-loop-model-agy">agy 默认模型</label>
               <select id="wb-loop-model-agy" class="form-select" x-model="wb.reviewLoop.defaultModels.agy">
-                <option value="">CLI 默认</option>
+                <option value="" x-text="reviewLoopDefaultModelLabel('agy')"></option>
                 <template x-for="m in reviewLoopModelsFor('agy')" :key="m.id">
-                  <option :value="m.id" x-text="m.label"></option>
+                  <option :value="m.id" :selected="m.id === wb.reviewLoop.defaultModels.agy" x-text="m.label"></option>
                 </template>
               </select>
             </div>
             <div class="lp-field">
               <label for="wb-loop-model-claude">claude 默认模型</label>
               <select id="wb-loop-model-claude" class="form-select" x-model="wb.reviewLoop.defaultModels.claude">
-                <option value="">CLI 默认</option>
+                <option value="" x-text="reviewLoopDefaultModelLabel('claude')"></option>
                 <template x-for="m in reviewLoopModelsFor('claude')" :key="m.id">
-                  <option :value="m.id" x-text="m.label"></option>
+                  <option :value="m.id" :selected="m.id === wb.reviewLoop.defaultModels.claude" x-text="m.label"></option>
                 </template>
               </select>
             </div>
+            <p class="muted" style="margin:6px 0 0;font-size:11px;line-height:1.45">仅对新加入跟进的 MR 生效；已跟进 MR 可在右侧直接切换。</p>
             <div class="lp-head-actions" style="margin-top: 10px">
               <button class="btn btn--primary btn--sm" type="button" :disabled="!reviewLoopSettingsDirty" @click="saveReviewLoopSettings()">保存设置</button>
             </div>
@@ -631,9 +632,6 @@
                               x-show="reviewLoopSelectedItem.status !== 'running' && (reviewLoopSelectedItem.round > 0 || String(reviewLoopSelectedItem.status || '').startsWith('paused_') || reviewLoopSelectedItem.status === 'ci_failed' || reviewLoopSelectedItem.status === 'ai_review_failed')"
                               :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key])"
                               @click="resetReviewLoopKey(reviewLoopSelectedItem.key)">重置轮次</button>
-                      <button class="btn btn--ghost btn--sm" type="button"
-                              @click="wb.reviewLoop.configOpen[reviewLoopSelectedItem.key] = !wb.reviewLoop.configOpen[reviewLoopSelectedItem.key]"
-                              x-text="wb.reviewLoop.configOpen[reviewLoopSelectedItem.key] ? '收起模型配置' : '模型配置'"></button>
                       <button class="btn btn--danger btn--sm" type="button"
                               :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
                               @click="removeReviewLoopItem(reviewLoopSelectedItem.key)">移除跟进</button>
@@ -670,25 +668,79 @@
                 </div>
               </div>
 
+              <div class="lp-config">
+                <label>执行器
+                  <select class="form-select"
+                          :value="reviewLoopRunnerChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
+                          @change="onReviewLoopRunnerSelect(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
+                    <option value="agy" :selected="reviewLoopRunnerChoice(reviewLoopItemAsMr(reviewLoopSelectedItem)) === 'agy'">agy</option>
+                    <option value="claude" :selected="reviewLoopRunnerChoice(reviewLoopItemAsMr(reviewLoopSelectedItem)) === 'claude'">claude</option>
+                  </select>
+                </label>
+                <label class="lp-config-model">模型
+                  <select class="form-select"
+                          :value="reviewLoopModelChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
+                          @change="onReviewLoopModelSelect(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
+                    <option value="" :selected="!reviewLoopModelChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
+                            x-text="reviewLoopDefaultModelLabel(reviewLoopRunnerChoice(reviewLoopItemAsMr(reviewLoopSelectedItem)))"></option>
+                    <template x-for="m in reviewLoopModelOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="m.id">
+                      <option :value="m.id" :selected="m.id === reviewLoopModelChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))" x-text="m.label"></option>
+                    </template>
+                  </select>
+                </label>
+                <label>最多轮数
+                  <select class="form-select"
+                          :value="reviewLoopMaxRoundsChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
+                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
+                          @change="onReviewLoopMaxRoundsChange(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
+                    <template x-for="n in reviewLoopMaxRoundsOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="n">
+                      <option :value="n" :selected="n === reviewLoopMaxRoundsChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))" x-text="n + ' 轮'"></option>
+                    </template>
+                  </select>
+                </label>
+              </div>
+
               <div class="lp-evidence" x-show="['paused_human','paused_dirty_worktree','ci_failed','ai_review_failed'].includes(reviewLoopSelectedItem.status)">
                 <template x-if="reviewLoopSelectedItem.status === 'paused_human'">
                   <div class="lp-evidence-block">
                     <p class="lp-evidence-title">待处理人类评论
                       <span class="muted" x-show="reviewLoopHumanDiscussions(reviewLoopSelectedItem)?.length"
-                            x-text="'· 已选 ' + reviewLoopHumanSelectedIds(reviewLoopSelectedItem).length + ' / ' + reviewLoopHumanDiscussions(reviewLoopSelectedItem).length"></span>
+                            x-text="'· 已选 ' + reviewLoopHumanSelectedIds(reviewLoopSelectedItem).length + ' / ' + (reviewLoopHumanDiscussions(reviewLoopSelectedItem)?.length || 0)"></span>
+                      <button class="btn btn--ghost btn--sm lp-evidence-refresh" type="button"
+                              :disabled="Boolean(wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)])"
+                              @click="refreshReviewLoopDiscussions(reviewLoopSelectedItem)"
+                              x-text="wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)] ? '刷新中…' : '刷新评论'"></button>
                     </p>
                     <p class="muted" style="font-size:12px" x-show="wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]">加载评论中…</p>
                     <p class="wb-action-reason" x-show="wb.discussionErrors[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]"
                        x-text="wb.discussionErrors[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]"></p>
                     <template x-for="d in (reviewLoopHumanDiscussions(reviewLoopSelectedItem) || [])" :key="d.discussionId || d.id">
-                      <label class="lp-evidence-row">
-                        <input type="checkbox" :checked="reviewLoopHumanSelectedIds(reviewLoopSelectedItem).includes(d.discussionId || String(d.id))"
+                      <div class="lp-evidence-row">
+                        <input class="lp-evidence-check" type="checkbox"
+                               :id="'lp-human-' + (d.discussionId || d.id)"
+                               :checked="reviewLoopHumanSelectedIds(reviewLoopSelectedItem).includes(d.discussionId || String(d.id))"
                                @change="toggleReviewLoopHumanPick(reviewLoopSelectedItem, d.discussionId || String(d.id))">
-                        <span class="lp-evidence-author mono" x-text="'@' + (d.author || 'reviewer')"></span>
-                        <span class="lp-evidence-text" x-text="d.excerpt"></span>
-                      </label>
+                        <div class="lp-evidence-main">
+                          <div class="lp-evidence-head">
+                            <label class="lp-evidence-author mono" :for="'lp-human-' + (d.discussionId || d.id)"
+                                   x-text="'@' + (d.author || 'reviewer')"></label>
+                            <a class="df-link lp-evidence-link"
+                               x-show="reviewLoopSelectedItem.webUrl && d.id"
+                               :href="reviewLoopSelectedItem.webUrl + '#note_' + d.id"
+                               target="_blank" rel="noreferrer">查看 ↗</a>
+                          </div>
+                          <div class="wb-disc-body lp-evidence-body"
+                               :class="{ 'is-clamped': isReviewLoopDiscussionCollapsible(d) && !isDiscussionExpanded('lp:' + (d.discussionId || d.id)) }"><template x-for="(seg, idx) in parseDiscussionSegments(d.excerpt)" :key="'lp-seg-' + idx"><span><strong x-show="seg.type === 'strong'" x-text="seg.text"></strong><code class="wb-inline-code" x-show="seg.type === 'code'" x-text="seg.text"></code><strong x-show="seg.type === 'strongCode'"><code class="wb-inline-code is-bold" x-text="seg.text"></code></strong><span class="wb-codeblock" x-show="seg.type === 'codeblock'"><span class="wb-codeblock-lang" x-show="seg.lang" x-text="seg.lang"></span><code x-text="seg.text"></code></span><br x-show="seg.type === 'br'"><span class="wb-disc-gap" x-show="seg.type === 'gap'"></span><span x-show="seg.type === 'text'" x-text="seg.text"></span></span></template></div>
+                          <button class="btn btn--ghost btn--sm lp-evidence-expand" type="button"
+                                  x-show="isReviewLoopDiscussionCollapsible(d)"
+                                  @click="toggleDiscussionExpanded('lp:' + (d.discussionId || d.id))"
+                                  x-text="isDiscussionExpanded('lp:' + (d.discussionId || d.id)) ? '收起' : '展开全文'"></button>
+                        </div>
+                      </div>
                     </template>
-                    <p class="muted" style="font-size:12px" x-show="(reviewLoopHumanDiscussions(reviewLoopSelectedItem) || []).length === 0 && !wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]">暂无人类评论，可重新检查或到 MR 查看</p>
+                    <p class="muted" style="font-size:12px" x-show="(reviewLoopHumanDiscussions(reviewLoopSelectedItem) || []).length === 0 && !wb.discussionBusy[reviewLoopDiscussionsKey(reviewLoopSelectedItem)] && !wb.discussionErrors[reviewLoopDiscussionsKey(reviewLoopSelectedItem)]">暂无人类评论，可刷新评论、重新检查或到 MR 查看</p>
                     <p class="muted" style="font-size:12px" x-show="Number(reviewLoopSelectedItem.diagnostics?.discussions?.aiCount || 0) > 0"
                        x-text="'另有 ' + (reviewLoopSelectedItem.diagnostics?.discussions?.aiCount || 0) + ' 条 AI 评论将自动处理'"></p>
                   </div>
@@ -718,39 +770,6 @@
               <p class="lp-error" x-show="wb.reviewLoop.itemErrors[reviewLoopSelectedItem.key]"
                  x-text="wb.reviewLoop.itemErrors[reviewLoopSelectedItem.key]"></p>
               <p class="lp-error" x-show="reviewLoopSelectedItem.lastError" x-text="reviewLoopSelectedItem.lastError"></p>
-
-              <div class="lp-config" x-show="Boolean(wb.reviewLoop.configOpen[reviewLoopSelectedItem.key])" x-cloak>
-                <label>执行器
-                  <select class="form-select"
-                          :value="reviewLoopRunnerChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
-                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
-                          @change="onReviewLoopRunnerSelect(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
-                    <option value="agy">agy</option>
-                    <option value="claude">claude</option>
-                  </select>
-                </label>
-                <label>模型
-                  <select class="form-select"
-                          :value="reviewLoopModelChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
-                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
-                          @change="onReviewLoopModelSelect(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
-                    <option value="">默认模型</option>
-                    <template x-for="m in reviewLoopModelOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="m.id">
-                      <option :value="m.id" x-text="m.label"></option>
-                    </template>
-                  </select>
-                </label>
-                <label>最多跟进轮数
-                  <select class="form-select"
-                          :value="reviewLoopMaxRoundsChoice(reviewLoopItemAsMr(reviewLoopSelectedItem))"
-                          :disabled="Boolean(wb.reviewLoop.busy[reviewLoopSelectedItem.key]) || reviewLoopSelectedItem.status === 'running'"
-                          @change="onReviewLoopMaxRoundsChange(reviewLoopItemAsMr(reviewLoopSelectedItem), $event.target.value)">
-                    <template x-for="n in reviewLoopMaxRoundsOptions(reviewLoopItemAsMr(reviewLoopSelectedItem))" :key="n">
-                      <option :value="n" x-text="n + ' 轮'"></option>
-                    </template>
-                  </select>
-                </label>
-              </div>
 
               <div class="lp-active" x-show="reviewLoopSelectedItem.activeRun">
                 <div class="lp-active-head">
@@ -847,18 +866,18 @@
                 <div class="lp-field">
                   <label for="wb-loop-empty-agy">agy 默认模型</label>
                   <select id="wb-loop-empty-agy" class="form-select" x-model="wb.reviewLoop.defaultModels.agy">
-                    <option value="">CLI 默认</option>
+                    <option value="" x-text="reviewLoopDefaultModelLabel('agy')"></option>
                     <template x-for="m in reviewLoopModelsFor('agy')" :key="m.id">
-                      <option :value="m.id" x-text="m.label"></option>
+                      <option :value="m.id" :selected="m.id === wb.reviewLoop.defaultModels.agy" x-text="m.label"></option>
                     </template>
                   </select>
                 </div>
                 <div class="lp-field">
                   <label for="wb-loop-empty-claude">claude 默认模型</label>
                   <select id="wb-loop-empty-claude" class="form-select" x-model="wb.reviewLoop.defaultModels.claude">
-                    <option value="">CLI 默认</option>
+                    <option value="" x-text="reviewLoopDefaultModelLabel('claude')"></option>
                     <template x-for="m in reviewLoopModelsFor('claude')" :key="m.id">
-                      <option :value="m.id" x-text="m.label"></option>
+                      <option :value="m.id" :selected="m.id === wb.reviewLoop.defaultModels.claude" x-text="m.label"></option>
                     </template>
                   </select>
                 </div>
@@ -1620,16 +1639,17 @@
                     :value="reviewLoopRunnerChoice(mr)"
                     :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                     @change="onReviewLoopRunnerSelect(mr, $event.target.value)">
-              <option value="agy">agy</option>
-              <option value="claude">claude</option>
+              <option value="agy" :selected="reviewLoopRunnerChoice(mr) === 'agy'">agy</option>
+              <option value="claude" :selected="reviewLoopRunnerChoice(mr) === 'claude'">claude</option>
             </select>
             <select class="form-select wb-loop-model-select" aria-label="选择模型"
                     :value="reviewLoopModelChoice(mr)"
                     :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                     @change="onReviewLoopModelSelect(mr, $event.target.value)">
-              <option value="">默认模型</option>
+              <option value="" :selected="!reviewLoopModelChoice(mr)"
+                      x-text="reviewLoopDefaultModelLabel(reviewLoopRunnerChoice(mr))"></option>
               <template x-for="m in reviewLoopModelOptions(mr)" :key="m.id">
-                <option :value="m.id" x-text="m.label"></option>
+                <option :value="m.id" :selected="m.id === reviewLoopModelChoice(mr)" x-text="m.label"></option>
               </template>
             </select>
             <select class="form-select" aria-label="最多跟进轮数"
@@ -1637,7 +1657,7 @@
                     :disabled="Boolean(wb.reviewLoop.busy[reviewLoopMrKey(mr)]) || reviewLoopItem(mr)?.status === 'running'"
                     @change="onReviewLoopMaxRoundsChange(mr, $event.target.value)">
               <template x-for="n in reviewLoopMaxRoundsOptions(mr)" :key="n">
-                <option :value="n" x-text="n + ' 轮'"></option>
+                <option :value="n" :selected="n === reviewLoopMaxRoundsChoice(mr)" x-text="n + ' 轮'"></option>
               </template>
             </select>
           </div>
